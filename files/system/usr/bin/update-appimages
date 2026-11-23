@@ -9,6 +9,11 @@ fi
 
 echo "=== Updating AppImages ==="
 
+# T3 Code installed by RedFox: keep Gear Lever's update settings matching its download names.
+if [ -x /usr/libexec/redfox-t3code ]; then
+    /usr/libexec/redfox-t3code repair || true
+fi
+
 # Function to attempt updates
 perform_update_check() {
     # Get list of installed AppImages
@@ -41,10 +46,17 @@ perform_update_check() {
                 if grep -qi "Text file busy" "$LOG_FILE"; then
                     echo "   ⚠️  Update failed: App is running."
                     BUSY_APPS+=("$APP_NAME")
+                elif grep -qi "rate limit" "$LOG_FILE"; then
+                    echo "   ⚠️  Not updated: GitHub is limiting how often this computer can check. Try again in an hour."
+                    FAILED_APPS+=("$APP_NAME")
+                elif grep -q "Missing target_asset" "$LOG_FILE"; then
+                    # Gear Lever found no release file matching the app's update settings.
+                    echo "   ⚠️  Not updated: GitHub has no download matching what Gear Lever looks for."
+                    echo "      The app may have renamed its downloads: check its update settings in Gear Lever."
+                    FAILED_APPS+=("$APP_NAME")
                 else
-                    # Some other error occurred
-                    echo "   ⚠️ Update failed with error:"
-                    cat "$LOG_FILE"
+                    # Some other error: its last line says what, without the traceback.
+                    echo "   ⚠️  Update failed: $(grep -v '^[[:space:]]*$' "$LOG_FILE" | tail -n 1)"
                     FAILED_APPS+=("$APP_NAME")
                 fi
             else

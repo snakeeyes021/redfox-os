@@ -23,9 +23,9 @@ PAYLOAD = b"not really an AppImage"
 DL = "https://github.com/pingdotgg/t3code/releases/download"
 
 
-def release(tag, prerelease, published, files=None, digest=None):
+def release(tag, prerelease, published, files=None, digest=None, name=None):
     version = tag[1:]
-    name = f"T3-Code-{version}-x86_64.AppImage"
+    name = name or f"T3-Code-{version}-x86_64.AppImage"
     feed = "nightly-linux.yml" if "nightly" in tag else "latest-linux.yml"
     names = files if files is not None else [name, feed]
     return {
@@ -131,8 +131,27 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(calls[-1], (
             "--set-update-source", "/home/u/AppImages/t3_code.appimage", "--manager",
             "GithubUpdater", "repo=pingdotgg/t3code",
-            "repo_filename=T3-Code-*-nightly.*-x86_64.AppImage", "allow_prereleases=true"))
+            "repo_filename=T3-Code-*[Nn]ightly*-x86_64.AppImage", "allow_prereleases=true"))
         self.assertEqual(state["channel"], "nightly")
+
+    def test_installs_appimages_named_without_the_version(self):
+        # From 0.1.10 the AppImage names leave the version out; the feed names the file.
+        for tag, pre, name, channel in (
+                ("v0.1.11", False, "T3-Code-x86_64.AppImage", "stable"),
+                ("v0.1.12-nightly.20261123.5138", True, "T3-Code-Nightly-x86_64.AppImage", "nightly")):
+            with self.subTest(name=name):
+                rel = release(tag, pre, "x", name=name)
+                calls, code, state, leftovers = self.run_install(rel, feed_for(name), channel)
+                self.assertIsNone(code)
+                self.assertEqual(leftovers, [])
+                self.assertEqual(state["channel"], channel)
+                self.assertTrue(any(c[0] == "--integrate" and c[1].endswith("/" + name) for c in calls))
+
+    def test_a_feed_without_this_computers_appimage_runs_nothing(self):
+        rel = release("v0.1.11", False, "x", name="T3-Code-arm64.AppImage")
+        calls, code, _state, _left = self.run_install(rel, feed_for("T3-Code-arm64.AppImage"))
+        self.assertIn("has no x86_64 AppImage", str(code))
+        self.assertFalse(any(c[0] == "--integrate" for c in calls))
 
     def test_wrong_feed_checksum_runs_nothing(self):
         rel = release("v0.1.9", False, "x")
@@ -151,7 +170,8 @@ class TestInstall(unittest.TestCase):
 
     def test_missing_checksum_runs_nothing(self):
         rel = release("v0.1.9", False, "x")
-        calls, code, _state, _left = self.run_install(rel, b"version: x\nfiles: []\n")
+        calls, code, _state, _left = self.run_install(
+            rel, b"version: x\nfiles:\n  - url: T3-Code-0.1.9-x86_64.AppImage\n")
         self.assertIn("no checksum", str(code))
         self.assertFalse(any(c[0] == "--integrate" for c in calls))
 
@@ -190,6 +210,69 @@ class TestInstall(unittest.TestCase):
                     self.assertRaises(SystemExit) as raised:
                 t3.main(["install"])
             self.assertIn(text, str(raised.exception.code))
+
+
+class TestUpdatePatterns(unittest.TestCase):
+    """What Gear Lever looks for, with T3 Code's AppImage names old and new (fnmatch, as Gear Lever)."""
+
+    def test_patterns_match_old_and_new_names(self):
+        import fnmatch
+        stable, nightly = t3.update_pattern("stable", "x86_64"), t3.update_pattern("nightly", "x86_64")
+        for name in ("T3-Code-x86_64.AppImage", "T3-Code-0.1.9-x86_64.AppImage"):
+            self.assertTrue(fnmatch.fnmatchcase(name, stable), name)
+        for name in ("T3-Code-Nightly-x86_64.AppImage",
+                     "T3-Code-0.1.10-nightly.20261111.4529-x86_64.AppImage"):
+            self.assertTrue(fnmatch.fnmatchcase(name, nightly), name)
+        for name in ("T3-Code-x86_64.AppImage", "T3-Code-arm64.AppImage",
+                     "T3-Code-0.1.10-preview.20261111.4539-x86_64.AppImage",
+                     "T3-Code-Nightly-arm64.AppImage"):
+            self.assertFalse(fnmatch.fnmatchcase(name, nightly), name)
+        self.assertFalse(fnmatch.fnmatchcase("T3-Code-arm64.AppImage", stable))
+        # The old patterns are the ones that stopped matching their channel's new name.
+        new_names = {"stable": "T3-Code-x86_64.AppImage", "nightly": "T3-Code-Nightly-x86_64.AppImage"}
+        for old, channel in t3.old_update_patterns("x86_64").items():
+            self.assertFalse(fnmatch.fnmatchcase(new_names[channel], old), old)
+
+
+class TestRepair(unittest.TestCase):
+    """`repair` fixes only the update settings `install` set with the old names."""
+
+    def run_repair(self, sections):
+        with tempfile.TemporaryDirectory() as d:
+            appimage = Path(d) / "t3_code_beta.appimage"
+            appimage.write_bytes(PAYLOAD)
+            conf = Path(d) / "gearlever.conf"
+            text = "[DEFAULT]\nfetch-updates-in-background = no\n\n"
+            for i, (repo, pattern) in enumerate(sections):
+                text += (f"[app.{i}]\nfile_path = {appimage}\n\n[app.{i}.update_manager]\n"
+                         f"allow_prereleases = False\nrepo = {repo}\nrepo_filename = {pattern}\n"
+                         "manager = GithubUpdater\n\n")
+            conf.write_text(text)
+            calls = []
+            with unittest.mock.patch.object(t3, "gearlever_config", return_value=str(conf)), \
+                    unittest.mock.patch.object(t3.platform, "machine", return_value="x86_64"), \
+                    unittest.mock.patch.object(t3, "gearlever", lambda *a, check=True: calls.append(a)), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(t3.main(["repair"]), 0)
+            return [next(a for a in c if a.startswith("repo_filename=")) for c in calls]
+
+    def test_old_patterns_are_moved_to_the_new_ones(self):
+        got = self.run_repair([("pingdotgg/t3code", "T3-Code-*-x86_64.AppImage")])
+        self.assertEqual(got, ["repo_filename=T3-Code-*x86_64.AppImage"])
+        got = self.run_repair([("pingdotgg/t3code", "T3-Code-*-nightly.*-x86_64.AppImage")])
+        self.assertEqual(got, ["repo_filename=T3-Code-*[Nn]ightly*-x86_64.AppImage"])
+
+    def test_settings_made_by_hand_and_other_apps_are_left_alone(self):
+        self.assertEqual(self.run_repair([
+            ("pingdotgg/t3code", "T3-Code-x86_64.AppImage"),
+            ("someone/else", "T3-Code-*-x86_64.AppImage"),
+        ]), [])
+
+    def test_no_gear_lever_settings_is_fine(self):
+        with unittest.mock.patch.object(t3, "gearlever_config", return_value="/nonexistent/gearlever.conf"), \
+                unittest.mock.patch.object(t3, "gearlever") as gl:
+            self.assertEqual(t3.main(["repair"]), 0)
+        gl.assert_not_called()
 
 
 class TestRemove(unittest.TestCase):
