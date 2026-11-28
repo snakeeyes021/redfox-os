@@ -28,3 +28,11 @@ Before proposing where an app goes, or questioning where one already is, walk th
    - otherwise an AppImage or binary in the user's local bin (AppImages through Gear Lever);
    - otherwise from source or an RPM. Avoid source installs: bake it into the image instead when a source install's friction and risk outweigh the cost of baking it.
 4. **Layering (`rpm-ostree install`) is never the answer.** If most users could reasonably want a package, one of the routes above handles it first.
+
+### RedFox's own apps: where each one lives and how it's installed
+
+RedFox's own apps ship in three different ways:
+
+- **Built into the image, with the source kept in this repo:** RedFox Hub (`files/hub`). `files/scripts/install-redfox-hub.sh` builds it into `/usr` during the image build. It has no repo of its own and no Flatpak.
+- **Its own repo and Flatpak, offered:** Pianola, Thirties (the RedFox App Fleet). Each has its own repo and publishes a `.flatpak` with each GitHub release. They're offered through the packs and installed or updated by `update-redfox-apps`.
+- **Its own repo and Flatpak, built into the image from source:** Maniculos. It has its own repo and publishes Flatpak releases just like the fleet apps, for people outside RedFox and for development in GNOME Builder. RedFox installs it on every system, though, so the image build clones the Maniculos repo at a pinned release tag and builds it into `/usr` from source (the same steps as Hub's script). This puts it on every account from the first boot, with no download. The repo must be public for the image build to clone it.

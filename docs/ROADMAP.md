@@ -245,6 +245,7 @@
     - [ ] Blur or pixelate (to redact)
     - [ ] Undo and redo
     - [ ] Copy to clipboard (the main way out) and save
+    - [ ] **Packaging:** its own repo (`snakeeyes021/maniculos`, private while it's being built, public once it's ready) with Flatpak releases like the other fleet apps, but built into the image from source at a pinned release tag rather than installed as a Flatpak (see "How software gets into RedFox" in `AGENTS.md`).
 
 ## 🧰 Editors
 - [x] **Dewy and Sloppy extensions by default:** `RedFoxLabs.dewy` and `RedFoxLabs.sloppy` in VS Code and every fork we ship or set up (Cursor, Antigravity, etc.), from the VS Code Marketplace or Open VSX.
