@@ -2,27 +2,46 @@
 # Build and install Maniculos, RedFox's screenshot markup app, into /usr.
 #
 # Maniculos has its own repository and publishes Flatpak releases, but RedFox
-# puts it on every system, so it's built here from source at a pinned commit
-# (a meson project, the same steps as RedFox Hub). The image only changes
-# when COMMIT does. meson, ninja, glib2-devel (for glib-compile-resources) and
-# gettext are only needed for this step, so they're removed again afterwards if
-# this script installed them.
+# puts it on every system, so it's built here from source (a meson project,
+# the same steps as RedFox Hub). Each image build takes Maniculos's latest
+# GitHub release, and fails if it can't tell which release that is. meson,
+# ninja, glib2-devel (for glib-compile-resources) and gettext are only needed
+# for this step, so they're removed again afterwards if this script installed
+# them.
 set -oue pipefail
 
-REPO_URL="https://github.com/snakeeyes021/maniculos.git"
-# The exact commit to build. Change it to take a new Maniculos release.
-COMMIT="7f4955fb2c3c0c222beab1db3fa327474372fd89"
+REPO=snakeeyes021/maniculos
+REPO_URL="https://github.com/$REPO.git"
 SRC=/tmp/maniculos
 BUILD=/tmp/maniculos-build
 
-git init -q "$SRC"
-git -C "$SRC" fetch -q --depth 1 "$REPO_URL" "$COMMIT"
-git -C "$SRC" checkout -q --detach FETCH_HEAD
-got=$(git -C "$SRC" rev-parse HEAD)
-if [ "$got" != "$COMMIT" ]; then
-    echo "Maniculos: fetched $got, expected $COMMIT" >&2
+# The latest release's tag: from the GitHub API, or, if that's unavailable
+# (it's rate-limited), from where the releases page's "latest" link leads.
+TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null || true)
+if [ -z "$TAG" ]; then
+    url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)
+    case "$url" in
+        */releases/tag/*) TAG=${url##*/releases/tag/} ;;
+    esac
+fi
+if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Maniculos: couldn't find its latest release (got '$TAG')" >&2
     exit 1
 fi
+
+# The commit the tag names (for an annotated tag, the commit it points to).
+want=$(git ls-remote "$REPO_URL" "refs/tags/$TAG^{}" | cut -f1)
+[ -n "$want" ] || want=$(git ls-remote "$REPO_URL" "refs/tags/$TAG" | cut -f1)
+git init -q "$SRC"
+git -C "$SRC" fetch -q --depth 1 "$REPO_URL" "refs/tags/$TAG"
+git -C "$SRC" checkout -q --detach FETCH_HEAD
+got=$(git -C "$SRC" rev-parse HEAD)
+if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "Maniculos: release $TAG fetched as $got, but the tag names '$want'" >&2
+    exit 1
+fi
+echo "Maniculos: building release $TAG ($got)"
 
 added=()
 for pkg in meson ninja-build glib2-devel gettext; do
