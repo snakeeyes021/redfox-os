@@ -128,6 +128,7 @@ modules:
       - fix-tilix-vte.sh
       - install-smooth-overview.sh
       - install-redfox-hub.sh
+      - install-maniculos.sh
       - stamp-redfox-dim.sh
       - no-bazzite-portal-autostart.sh
       - no-steam-autostart.sh
