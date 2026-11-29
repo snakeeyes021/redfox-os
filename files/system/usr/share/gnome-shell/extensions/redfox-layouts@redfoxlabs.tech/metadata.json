@@ -1,7 +1,7 @@
 {
   "uuid": "redfox-layouts@redfoxlabs.tech",
   "name": "RedFox Layouts",
-  "description": "Shell-side helpers for RedFoxOS desktop layouts (see redfox-layout): a floating Dash to Dock, switching between the dock and the GNOME dash by screen size, and the tiling button by the start button.",
+  "description": "Shell-side helpers for RedFoxOS desktop layouts (see redfox-layout): a floating Dash to Dock, switching between the dock and the GNOME dash by screen size, the tiling button by the start button, and a Mark Up button on screenshot notifications that opens the screenshot in Maniculos.",
   "url": "https://github.com/snakeeyes021/redfox-os",
   "settings-schema": "org.gnome.shell.extensions.redfox-layouts",
   "shell-version": [

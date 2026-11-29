@@ -2,18 +2,23 @@
 //
 // RedFox Layouts: the parts of a RedFox layout that have to live inside
 // GNOME Shell to apply without logging out. `redfox-layout` (a shell script)
-// does everything else by writing settings.
+// does everything else by writing settings. It also gives GNOME's screenshot
+// notification a Mark Up button that opens the screenshot in Maniculos.
 
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
+import Gettext from 'gettext';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {diagonalInches, primaryPhysicalSize, wantDock} from './autodock.js';
 import {areaChanged, refitFrame} from './refit.js';
+import {newestScreenshot, screenshotName} from './screenshots.js';
 
 const DASH_TO_DOCK = 'dash-to-dock@micxgx.gmail.com';
 const TILING_SHELL = 'tilingshell@ferrarodomenico.com';
@@ -25,6 +30,24 @@ const TILING_SHELL_SCHEMA = 'org.gnome.shell.extensions.tilingshell';
 const TILING_GAPS = ['inner-gaps', 'outer-gaps'];
 const MAX_GAP = 64;
 const ACTIVE = ExtensionState.ACTIVE ?? ExtensionState.ENABLED;
+// RedFox's screenshot markup app, and the icon of the shell's own notification source for
+// screenshots and recordings ("Screen Capture").
+const MANICULOS = 'tech.redfoxlabs.Maniculos.desktop';
+const SCREEN_CAPTURE_ICON = 'screenshooter-symbolic';
+
+// The shell's own translation of one of its strings, to name files the way it does.
+const shellText = text => Gettext.dgettext(Config.GETTEXT_PACKAGE, text);
+
+/**
+ * Whether a notification source is the shell's "Screen Capture" one.
+ *
+ * @param {object} source
+ * @returns {boolean}
+ */
+function isScreenCaptureSource(source) {
+    const icon = source?.icon;
+    return icon instanceof Gio.ThemedIcon && icon.get_names().includes(SCREEN_CAPTURE_ICON);
+}
 
 /**
  * An extension's own settings, from its schemas folder or the system's.
@@ -159,6 +182,16 @@ export default class RedFoxLayoutsExtension extends Extension {
         Main.layoutManager.connectObject(
             'monitors-changed', () => this._queueAutoDock(), this);
 
+        // GNOME's "Screenshot Captured" notification gets a Mark Up button, which opens the
+        // screenshot in Maniculos. The shell makes its "Screen Capture" source when it first
+        // needs it (and drops it once it's empty), so watch for it.
+        this._screenCaptureSources = new Set();
+        this._markUps = new Map();
+        Main.messageTray.connectObject('source-added',
+            (_tray, source) => this._watchScreenCaptureSource(source), this);
+        for (const source of Main.messageTray.getSources?.() ?? [])
+            this._watchScreenCaptureSource(source);
+
         this._syncFloatingDock();
         if (Main.layoutManager._startingUp) {
             Main.layoutManager.connectObject('startup-complete', () => {
@@ -177,6 +210,19 @@ export default class RedFoxLayoutsExtension extends Extension {
         Main.layoutManager.disconnectObject(this);
         Main.extensionManager.disconnectObject(this);
         Main.uiGroup.disconnectObject(this);
+        Main.messageTray.disconnectObject(this);
+        for (const source of this._screenCaptureSources)
+            source.disconnectObject(this);
+        this._screenCaptureSources = null;
+        for (const [notification, action] of this._markUps) {
+            notification.disconnectObject(this);
+            try {
+                notification.removeAction(action);
+            } catch (e) {
+                // Already gone with its notification.
+            }
+        }
+        this._markUps = null;
         this._settings.disconnectObject(this);
         this._settings = null;
         this._appSwitcher.disconnectObject(this);
@@ -219,6 +265,60 @@ export default class RedFoxLayoutsExtension extends Extension {
         const settings = extensionSettings(panel, DASH_TO_PANEL_SCHEMA);
         if (settings && settings.get_boolean('isolate-workspaces') !== only)
             settings.set_boolean('isolate-workspaces', only);
+    }
+
+    _watchScreenCaptureSource(source) {
+        if (!isScreenCaptureSource(source) || this._screenCaptureSources.has(source))
+            return;
+        this._screenCaptureSources.add(source);
+        // A source tells of a new notification before asking for its banner, so the button is
+        // there when the banner shows.
+        source.connectObject(
+            'notification-added', (_source, notification) => this._addMarkUp(notification),
+            'destroy', () => this._screenCaptureSources?.delete(source),
+            this);
+    }
+
+    // The Mark Up button, on a screenshot's notification (the one with the screenshot as its
+    // icon; recordings don't have one), when Maniculos is installed and the file the shell saved
+    // is found. If the shell has changed in a way this doesn't follow, there's no button.
+    _addMarkUp(notification) {
+        try {
+            if (!(notification.gicon instanceof St.ImageContent) || this._markUps.has(notification))
+                return;
+            const app = GioUnix.DesktopAppInfo.new(MANICULOS);
+            const path = app ? this._savedScreenshot(notification.datetime) : null;
+            if (!path)
+                return;
+            const file = Gio.File.new_for_path(path);
+            // A Flatpak Maniculos gets the file through the document portal.
+            const action = notification.addAction('Mark Up', () => {
+                try {
+                    app.launch([file], global.create_app_launch_context(0, -1));
+                } catch (e) {
+                    logError(e, 'Error opening the screenshot in Maniculos');
+                }
+            });
+            this._markUps.set(notification, action);
+            notification.connectObject('destroy',
+                () => this._markUps?.delete(notification), this);
+        } catch (e) {
+            console.warn(`RedFox Layouts: no Mark Up button on the screenshot: ${e.message}`);
+        }
+    }
+
+    // The file the shell saved the screenshot taken at this time to (see screenshots.js), as
+    // its _storeScreenshot names it. None when saving to disk is turned off.
+    _savedScreenshot(datetime) {
+        if (!datetime)
+            return null;
+        const pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) ||
+            GLib.get_home_dir();
+        const dir = GLib.build_filenamev([pictures, shellText('Screenshots')]);
+        const name = screenshotName(shellText('Screenshot From %s'),
+            datetime.format('%Y-%m-%d %H-%M-%S'));
+        return newestScreenshot(dir, name,
+            path => GLib.file_test(path, GLib.FileTest.IS_REGULAR));
     }
 
     _watchDock(dock) {
