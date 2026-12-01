@@ -236,7 +236,7 @@
 ## 🖍️ Maniculos (screenshot markup)
 *RedFox's own screenshot markup app, **Maniculos** (`tech.redfoxlabs.Maniculos`), in Python and libadwaita, in the Hub family. Capture stays with GNOME's screenshot tool, and Gradia (Flathub) covers markup until Maniculos ships.*
 
-- [ ] **Maniculos: quick, easy markup for screenshots**, with exactly these features and nothing more:
+- [ ] **Maniculos: quick, easy markup for screenshots**, with this starting tool list:
     - [ ] Open from the clipboard, a file, or GNOME's "screenshot taken" notification (a "Mark up" button added by the layout helper extension)
     - [ ] Crop and rotate
     - [ ] Pen and highlighter, with colour and size
@@ -245,7 +245,8 @@
     - [ ] Blur or pixelate (to redact)
     - [ ] Undo and redo
     - [ ] Copy to clipboard (the main way out) and save
-    - [ ] **Packaging:** its own repo (`snakeeyes021/maniculos`, private while it's being built, public once it's ready) with Flatpak releases like the other fleet apps, but built into the image from source at a pinned release tag rather than installed as a Flatpak (see "How software gets into RedFox" in `AGENTS.md`).
+    - [x] **Packaging:** its own repo (`snakeeyes021/maniculos`, private while it's being built, public once it's ready) with Flatpak releases like the other fleet apps, but built into the image from source at a pinned release tag rather than installed as a Flatpak (see "How software gets into RedFox" in `AGENTS.md`).
+        - *Shipped as: the image builds Maniculos's latest GitHub release from source into `/usr` (`files/scripts/install-maniculos.sh`), and the repo is public.*
 
 ## 🧰 Editors
 - [x] **Dewy and Sloppy extensions by default:** `RedFoxLabs.dewy` and `RedFoxLabs.sloppy` in VS Code and every fork we ship or set up (Cursor, Antigravity, etc.), from the VS Code Marketplace or Open VSX.
