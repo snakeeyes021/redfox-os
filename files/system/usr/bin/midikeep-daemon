@@ -915,6 +915,46 @@ class AlsaSequencerManager:
 # Daemon Main Loop & Signal Management
 # ---------------------------------------------------------------------------
 
+APP_ID = "tech.redfoxlabs.Midikeep"
+
+
+def _gvariant_str(text: str) -> str:
+    """Quote text as a GVariant string literal for gdbus."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return f"'{escaped}'"
+
+
+def notify(body: str, icon: str, timeout_ms: int) -> None:
+    """Show a desktop notification from Midikeep.
+
+    Sent through org.gtk.Notifications under Midikeep's own app id, so GNOME
+    keeps every Midikeep notification under one source in the message list.
+    notify-send can't do that: each call is a new short-lived process, and
+    GNOME files its notifications by that process (or drops them with it).
+    Desktops without org.gtk.Notifications get notify-send instead."""
+    notification = (
+        "{'title': <" + _gvariant_str("Midikeep") + ">, "
+        "'body': <" + _gvariant_str(body) + ">, "
+        "'icon': <('themed', <[" + _gvariant_str(icon) + "]>)>}"
+    )
+    try:
+        sent = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.gtk.Notifications",
+             "--object-path", "/org/gtk/Notifications",
+             "--method", "org.gtk.Notifications.AddNotification",
+             APP_ID, f"midikeep-{time.time_ns()}", notification],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        ).returncode == 0
+    except Exception:
+        sent = False
+    if not sent:
+        try:
+            subprocess.run(["notify-send", "-a", "Midikeep", "Midikeep", body, "-i", icon, "-t", str(timeout_ms)],
+                           check=False, timeout=5)
+        except Exception:
+            pass
+
+
 class MidikeepDaemon:
     def __init__(self, data_dir: Path | None = None, config_path: Path | None = None, silence_threshold: float | None = None):
         self.config_path = config_path or default_config_path()
@@ -972,22 +1012,10 @@ class MidikeepDaemon:
         if self.active_session is not None:
             self.active_session.add_marker(label, now_mono)
             logger.info("Marker '%s' added to active session at %.2fs", label, now_mono)
-            try:
-                subprocess.run(
-                    ["notify-send", "Midikeep", f"Marked take: {label}", "-i", "audio-speakers", "-t", "2500"],
-                    check=False,
-                )
-            except Exception:
-                pass
+            notify(f"Marked take: {label}", "audio-speakers", 2500)
         else:
             logger.info("Marker triggered ('%s'), but no session is currently active.", label)
-            try:
-                subprocess.run(
-                    ["notify-send", "Midikeep", f"No active take in progress to mark ({label}).", "-i", "audio-speakers", "-t", "2000"],
-                    check=False,
-                )
-            except Exception:
-                pass
+            notify(f"No active take in progress to mark ({label}).", "audio-speakers", 2000)
 
     def _restart_take(self, now_mono: float):
         """Restart / split action: Finalize current take immediately and reset."""
@@ -995,22 +1023,10 @@ class MidikeepDaemon:
             logger.info("Session restart requested via signal. Finalizing take immediately...")
             target = self.active_session.finalize(self.db, now_mono)
             self.active_session = None
-            try:
-                subprocess.run(
-                    ["notify-send", "Midikeep", "Take saved. Ready for fresh take!", "-i", "audio-card", "-t", "2000"],
-                    check=False,
-                )
-            except Exception:
-                pass
+            notify("Take saved. Ready for fresh take!", "audio-card", 2000)
         else:
             logger.info("Session restart requested, but no session was active.")
-            try:
-                subprocess.run(
-                    ["notify-send", "Midikeep", "Ready for fresh take (no active take).", "-i", "audio-card", "-t", "2000"],
-                    check=False,
-                )
-            except Exception:
-                pass
+            notify("Ready for fresh take (no active take).", "audio-card", 2000)
 
     def run(self):
         signal.signal(signal.SIGINT, self.handle_signal)

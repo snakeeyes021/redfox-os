@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Midikeep
+Comment=Records everything you play on a MIDI keyboard
+Icon=audio-card
+Exec=midikeep status
+Terminal=false
+NoDisplay=true
+X-GNOME-UsesNotifications=true

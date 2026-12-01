@@ -85,6 +85,46 @@ def get_default_paths():
     }
 
 
+APP_ID = "tech.redfoxlabs.Midikeep"
+
+
+def _gvariant_str(text: str) -> str:
+    """Quote text as a GVariant string literal for gdbus."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return f"'{escaped}'"
+
+
+def notify(body: str, icon: str, timeout_ms: int) -> None:
+    """Show a desktop notification from Midikeep.
+
+    Sent through org.gtk.Notifications under Midikeep's own app id, so GNOME
+    keeps every Midikeep notification under one source in the message list.
+    notify-send can't do that: each call is a new short-lived process, and
+    GNOME files its notifications by that process (or drops them with it).
+    Desktops without org.gtk.Notifications get notify-send instead."""
+    notification = (
+        "{'title': <" + _gvariant_str("Midikeep") + ">, "
+        "'body': <" + _gvariant_str(body) + ">, "
+        "'icon': <('themed', <[" + _gvariant_str(icon) + "]>)>}"
+    )
+    try:
+        sent = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.gtk.Notifications",
+             "--object-path", "/org/gtk/Notifications",
+             "--method", "org.gtk.Notifications.AddNotification",
+             APP_ID, f"midikeep-{time.time_ns()}", notification],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        ).returncode == 0
+    except Exception:
+        sent = False
+    if not sent:
+        try:
+            subprocess.run(["notify-send", "-a", "Midikeep", "Midikeep", body, "-i", icon, "-t", str(timeout_ms)],
+                           check=False, timeout=5)
+        except Exception:
+            pass
+
+
 def find_daemon_pid(pid_file: Path) -> int | None:
     # 1. Check PID file
     if pid_file.exists():
@@ -228,13 +268,7 @@ def cmd_mark(args, paths):
                 (paths["data_dir"] / "marker.msg").unlink(missing_ok=True)
             except Exception:
                 pass
-        try:
-            subprocess.run(
-                ["notify-send", "Midikeep", "Mark take triggered, but daemon not running.", "-i", "audio-speakers", "-t", "2000"],
-                check=False,
-            )
-        except Exception:
-            pass
+        notify("Mark take triggered, but daemon not running.", "audio-speakers", 2000)
 
 
 def cmd_restart(args, paths):
