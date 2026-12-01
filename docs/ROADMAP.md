@@ -316,12 +316,14 @@
 - [x] Joplin and Signal start minimized to the tray, but only when started at login; started any other way they open normally (`ujust configure-autostart-tray`).
 - [x] Mailspring doesn't get Adwaita as its default theme, but it should. *(Shipped 2026-11-03: RedFox Adwaita Light and Dark, written from scratch, with Adwaita symbolic icons from the system theme and a small plugin for GNOME's button layout and Reply/Forward in the header; see [`docs/mailspring-adwaita.md`](mailspring-adwaita.md). Known limits: no GNOME split header, no native window corners or menus, and Mailspring puts the plugin's Reply group after its own buttons. A GNOME front end over Mailspring's sync engine was looked at and isn't recommended: [`docs/mailspring-gnome-frontend.md`](mailspring-gnome-frontend.md).)*
 - [ ] Setup/bootstrapping/config GUIs for managing RedFox's app sets, settings, services, actions, etc. *(Hub now covers app sets, settings, services, actions and Full Setup; left: editing `config.yaml`.)*
-- [ ] Midikeep: GNOME notifications don't group.
+- [x] Midikeep: GNOME notifications don't group.
+    - *Shipped as: Midikeep sends its notifications as its own app (a hidden `tech.redfoxlabs.Midikeep` entry), so they stack under one Midikeep heading in the message list.*
 - [ ] Idea: skip automatic updates on battery, metered connections or high load (uupd `--hw-check`). Not built.
 - [ ] Restarting with a USB-C (Thunderbolt) dock attached: on a System76 laptop with NVIDIA graphics, the dock currently has to be unplugged for a restart to go through. Find out whether it can stay plugged in.
 - [x] Mailspring: bring email accounts over to a new install, for example with the rest of a person's saved configuration, even if some accounts need signing in again in the browser.
     - *Shipped as: a `mailspring:` section in `config.yaml` (the accounts, their saved logins and the keyring key they're encrypted with), printed by `redfox-config mailspring-export` and restored by `redfox-config setup` before Mailspring's first start, so the accounts come back signed in.*
-- [ ] Mailspring: when it starts at login, its tray icon is the wrong one.
+- [x] Mailspring: when it starts at login, its tray icon is the wrong one.
+    - *Shipped as: a small login item (`redfox-mailspring-tray`) waits for Mailspring's tray icon and restarts Mailspring once, so the right icon shows. It does nothing unless Mailspring is installed and set to start at login.*
 - [ ] Bug: on a machine with more than one account, the Terminal switches in Hub (the prompt theme, the modern command-line tools) fail for every account but the first, with "Permission denied", because Homebrew belongs to the first account.
 - [x] Midikeep: let the user set where the session archive goes, in a config Pianola also reads: `data_dir` in `~/.config/midikeep/config.yaml` (see `docs/midikeep.md`); Pianola side in snakeeyes021/pianola#3.
 
