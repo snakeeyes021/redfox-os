@@ -47,7 +47,7 @@ class FakeComputer:
     """Answers snapper, systemctl and findmnt, and remembers what was asked."""
 
     def __init__(self, configs=None, config=None, fstype="btrfs", enabled=(),
-                 calendar="*-*-* *:00:00", snapshots=(), fails=None):
+                 calendar="*-*-* *:00:00", snapshots=(), fails=None, slow=False):
         self.configs = dict(configs or {})
         self.config = dict(config or {})
         self.fstype = fstype
@@ -55,13 +55,17 @@ class FakeComputer:
         self.calendar = calendar
         self.snapshots = list(snapshots)
         self.fails = fails   # the first command with this word in it fails, once
+        self.slow = slow     # ...by taking too long
         self.calls = []
 
     def __call__(self, argv, **_kwargs):
         argv = list(argv)
         self.calls.append(argv)
-        if self.fails in argv:
+        if self.fails == argv[1] or \
+                self.fails in argv and argv[1] not in ("is-enabled", "try-restart"):
             self.fails = None
+            if self.slow:
+                raise subprocess.TimeoutExpired(argv, 120)
             return subprocess.CompletedProcess(argv, 1, stdout="", stderr="It broke.\n")
         out, code = "", 0
         if argv[0] == "findmnt":
@@ -72,6 +76,8 @@ class FakeComputer:
             code = 0 if argv[-1] in self.enabled else 1
         elif argv[:2] == ["systemctl", "enable"]:
             self.enabled |= set(argv[3:])
+        elif argv[:2] == ["systemctl", "disable"]:
+            self.enabled -= set(argv[3:])
         elif argv[:2] == ["systemctl", "show"]:
             out = f"{{ OnCalendar={self.calendar} ; next_elapse=Wed 2026-12-23 03:00:00 EST }}\n"
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
@@ -159,7 +165,8 @@ class TestOn(HelperCase):
 
     def test_a_profile_leaves_an_existing_setup_alone(self):
         for configs in ({"root": "/var/home"}, {"root": "/"}, {"home": "/var/home"},
-                        {"root": "/", "home": "/var/home"}):
+                        {"root": "/", "home": "/var/home"}, {"srv": "/srv"},
+                        {"root": "/var/home", "srv": "/srv"}):
             pc = FakeComputer(configs, READY)
             code, out, _err = self.do(pc, "on", "--if-new")
             self.assertEqual((code, self.changed(pc), self.dropins), (0, [], []), configs)
@@ -180,7 +187,7 @@ class TestOn(HelperCase):
         self.assertEqual(self.dropins, [])
 
     def test_an_interrupted_first_setup_is_finished(self):
-        for step in ("set-config", "daemon-reload", rs.CLEANUP, rs.TIMELINE):
+        for step in ("set-config", rs.TIMELINE):
             for again in (["on", "--if-new"], ["on"]):
                 pc = FakeComputer(fails=step)
                 self.assertEqual(self.do(pc, "on", "--if-new")[0], 1, step)
@@ -206,10 +213,41 @@ class TestOn(HelperCase):
         self.assertEqual(self.changed(pc), [])
         self.assertEqual(json.loads(self.do(pc, "status")[1])["state"], "ready")
 
-    def test_when_nothing_was_made_nothing_is_marked(self):
-        pc = FakeComputer(fails="create-config")
+    def test_when_nothing_was_made_its_put_back(self):
+        for step in ("daemon-reload", "try-restart", rs.CLEANUP, "create-config"):
+            for before in (set(), {rs.CLEANUP}):
+                pc = FakeComputer(fails=step, enabled=before)
+                self.assertEqual(self.do(pc, "on")[0], 1, step)
+                self.assertEqual((pc.configs, self.marked, pc.enabled), ({}, False, before), step)
+
+    def test_a_config_that_may_still_be_made_can_be_finished(self):
+        pc = FakeComputer(fails="create-config", slow=True)
         self.assertEqual(self.do(pc, "on")[0], 1)
-        self.assertEqual((pc.configs, self.marked), ({}, False))
+        self.assertTrue(self.marked)
+        self.assertIn(rs.CLEANUP, pc.enabled)
+        pc(["snapper", "-c", "root", "create-config", rs.HOME])   # snapper's service got there
+        self.assertEqual(self.do(pc, "on", "--if-new")[0], 0)
+        self.assertEqual(rs.limits(pc.config)["monthly"], 0)
+        self.assertFalse(self.marked)
+
+    def test_an_answer_that_isnt_understood_isnt_none(self):
+        self.marked = True
+        for answer in ('{"other": []}', "[]", "null", "{}"):
+            pc = FakeComputer({"root": "/var/home"}, READY)
+            whole = pc.snapper
+            pc.snapper = lambda args, a=answer, w=whole: a if "list" in args else w(args)
+            for args in (["on", "--if-new"], ["on"], ["status"]):
+                self.assertEqual(self.do(pc, *args)[0], 1, (answer, args))
+            pc.snapper = lambda args, a=answer: a
+            self.assertEqual(self.do(pc, "on")[0], 1, answer)
+            self.assertEqual(self.changed(pc), [])
+
+    def test_using_a_setup_clears_an_old_marker(self):
+        one = [{"number": 1, "date": "2026-12-22 03:00:01", "description": "timeline"}]
+        for args in (["on"], ["off"], ["set", "--daily", "9"]):
+            self.marked = True
+            self.do(FakeComputer({"root": "/var/home"}, READY, snapshots=one), *args)
+            self.assertFalse(self.marked, args)
 
     def test_a_leftover_snapshots_folder(self):
         self.leftover = True
@@ -233,7 +271,8 @@ class TestOn(HelperCase):
         self.assertIn("btrfs", err)
 
     def test_another_folders_config_isnt_changed(self):
-        for configs in ({"root": "/"}, {"home": "/var/home"}, {"root": "/", "home": "/var/home"}):
+        for configs in ({"root": "/"}, {"home": "/var/home"}, {"root": "/", "home": "/var/home"},
+                        {"srv": "/srv"}, {"root": "/var/home", "srv": "/srv"}):
             for args in (["on"], ["off"], ["set", "--daily", "3"]):
                 pc = FakeComputer(configs, READY)
                 code, _out, err = self.do(pc, *args)
@@ -248,6 +287,16 @@ class TestOffAndSet(HelperCase):
         self.assertEqual(self.do(pc, "off")[0], 0)
         self.assertEqual(self.changed(pc),
                          [["snapper", "-c", "root", "set-config", "TIMELINE_CREATE=no"]])
+
+    def test_off_stops_a_half_made_setup_too(self):
+        self.marked = True
+        pc = FakeComputer({"root": "/var/home"}, READY, enabled=[rs.TIMELINE])
+        self.assertEqual(self.do(pc, "off")[0], 0)
+        self.assertEqual(pc.config["TIMELINE_CREATE"], "no")
+
+    def test_off_when_never_set_up(self):
+        pc = FakeComputer()
+        self.assertEqual((self.do(pc, "off")[0], self.changed(pc)), (0, []))
 
     def test_set(self):
         pc = FakeComputer({"root": "/var/home"}, READY, enabled=[rs.TIMELINE])
@@ -378,7 +427,9 @@ class TestStatus(HelperCase):
     def test_other_states(self):
         self.assertEqual(self.status(FakeComputer(fstype="xfs"))["state"], "unavailable")
         self.assertEqual(self.status(FakeComputer())["state"], "new")
-        self.assertEqual(self.status(FakeComputer({"srv": "/srv"}))["state"], "new")
+        self.assertEqual(self.status(FakeComputer({"srv": "/srv"}))["state"], "elsewhere")
+        self.assertEqual(self.status(FakeComputer({"root": "/var/home", "srv": "/srv"}))["state"],
+                         "elsewhere")
         self.assertEqual(self.status(FakeComputer({"root": "/"}))["state"], "elsewhere")
         self.assertEqual(self.status(FakeComputer({"home": "/var/home"}))["state"], "elsewhere")
         self.assertEqual(self.status(FakeComputer({"root": "/", "home": "/var/home"}))["state"],

@@ -53,12 +53,18 @@ class Problem(Exception):
     """Something to tell the person, in words."""
 
 
+class TookTooLong(Problem):
+    """A command was still going when we stopped waiting, so it may yet finish."""
+
+
 def run(*argv):
     """Run a command, give back what it printed, or raise Problem with what it said."""
     try:
         done = subprocess.run(argv, capture_output=True, text=True, env=ENV, check=False,
                               stdin=subprocess.DEVNULL, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired as error:
+        raise TookTooLong(f"{argv[0]} took too long.") from error
+    except OSError as error:
         raise Problem(f"Couldn't run {argv[0]}: {error}") from error
     if done.returncode != 0:
         said = (done.stderr or done.stdout).strip().splitlines()
@@ -68,19 +74,20 @@ def run(*argv):
 
 def snapper_json(*args):
     try:
-        return json.loads(run("snapper", "--jsonout", *args))
+        answer = json.loads(run("snapper", "--jsonout", *args))
     except ValueError as error:
         raise Problem(f"Couldn't read snapper's answer: {error}") from error
+    if not isinstance(answer, dict):
+        raise Problem("Couldn't read snapper's answer.")
+    return answer
 
 
 def configs():
     """Snapper's configs: name -> the folder it's for."""
-    return {c["config"]: c["subvolume"] for c in snapper_json("list-configs").get("configs", [])}
-
-
-def home_config(cfg):
-    """Another config already covering /var/home, or None."""
-    return next((name for name, folder in cfg.items() if folder == HOME and name != CONFIG), None)
+    answer = snapper_json("list-configs")
+    if "configs" not in answer:
+        raise Problem("Couldn't read snapper's answer.")
+    return {c["config"]: c["subvolume"] for c in answer["configs"]}
 
 
 def can_snapshot():
@@ -130,8 +137,10 @@ def taken():
     """The snapshots there are. Number 0 is the folder as it is now, not a snapshot."""
     listed = snapper_json("--iso", "-c", CONFIG, "list", "--disable-used-space",
                           "--columns", "number,date,description")
+    if CONFIG not in listed:   # not the same as none
+        raise Problem("Couldn't read snapper's list of snapshots.")
     return [{"number": s["number"], "date": s["date"], "description": s["description"]}
-            for s in listed.get(CONFIG, []) if s["number"] != 0]
+            for s in listed[CONFIG] if s["number"] != 0]
 
 
 def mark_started():
@@ -153,23 +162,27 @@ def interrupted():
     return UNFINISHED.exists() and not taken()
 
 
+def setup_state(cfg):
+    """new (never set up, or not to the end), ready, or elsewhere: snapper is set up for
+    something else, alone or as well. Every config shares one schedule and one cleanup, so
+    changing them for the home folders could cost the others their old snapshots. Then nothing
+    here is changed."""
+    if not cfg:
+        return "new"
+    if cfg != {CONFIG: HOME}:
+        return "elsewhere"
+    return "new" if interrupted() else "ready"
+
+
 def status():
-    """state: unavailable (not btrfs), new (never set up), elsewhere (snapper is already set
-    up another way, so it isn't ours to change) or ready."""
+    """state: unavailable (not btrfs), or what setup_state says."""
     data = {"version": 1, "state": "ready", "on": False, "every": "night",
             "keep": dict(FIRST_TIME), "snapshots": []}
     if not can_snapshot():
         return {**data, "state": "unavailable"}
-    cfg = configs()
-    folder = cfg.get(CONFIG)
-    if folder is None:
-        if home_config(cfg) is not None:
-            return {**data, "state": "elsewhere"}
-        return {**data, "state": "new"}
-    if folder != HOME:
-        return {**data, "state": "elsewhere"}
-    if interrupted():
-        return {**data, "state": "new"}
+    state = setup_state(configs())
+    if state != "ready":
+        return {**data, "state": state}
     config = snapper_json("-c", CONFIG, "get-config")
     data["on"] = config.get("TIMELINE_CREATE") == "yes" and timer_on(TIMELINE)
     data["every"] = how_often()
@@ -234,33 +247,42 @@ def check_ours():
         raise Problem("Snapshots need the home folders on their own btrfs subvolume, "
                       "and this computer's aren't.")
     cfg = configs()
-    other = home_config(cfg)
-    folder = cfg.get(CONFIG)
-    if folder != HOME and other is not None:
-        raise Problem(f'Home folder snapshots are already set up under "{other}". '
+    state = setup_state(cfg)
+    if state == "elsewhere":
+        folders = ", ".join(sorted(set(cfg.values())))
+        raise Problem(f"Snapshots are already set up another way (for {folders}). "
                       "Btrfs Assistant can change them.")
-    if folder not in (None, HOME):
-        raise Problem(f"Snapshots are already set up for {folder}. Btrfs Assistant can change them.")
-    return "new" if folder is None or interrupted() else "ready"
+    if state == "ready":
+        mark_done()   # in use now, however its setup went
+    return state
+
+
+def prepare():
+    """The schedule and the cleanup. They come before the config: create-config turns the timer
+    on itself, so stopping right after it still leaves nightly ones that get cleaned up."""
+    set_schedule("night")
+    run("systemctl", "enable", "--now", CLEANUP)
 
 
 def set_up():
     """A first setup, or the rest of one that was interrupted."""
-    made = CONFIG in configs()
-    if not made:
+    if configs():
+        prepare()
+    else:
         if os.path.lexists(KEPT_IN):
             raise Problem(f"Couldn't set snapshots up: {KEPT_IN} is left over from an earlier setup.")
+        cleanup_was_on = timer_on(CLEANUP)
         mark_started()
-    # The schedule and the cleanup come first: create-config turns the timer on itself, so
-    # stopping right after it still leaves nightly snapshots that get cleaned up.
-    set_schedule("night")
-    run("systemctl", "enable", "--now", CLEANUP)
-    if not made:
         try:
+            prepare()
             run("snapper", "-c", CONFIG, "create-config", HOME)
-        except Problem:
-            if CONFIG not in configs():
-                mark_done()   # there's nothing half made
+        except TookTooLong:
+            raise   # snapper may still make the config: the marker lets another try finish it
+        except (Problem, OSError):
+            if not configs():   # nothing was made, so there's nothing to finish
+                mark_done()
+                if not cleanup_was_on:
+                    run("systemctl", "disable", "--now", CLEANUP)
             raise
     set_config(TIMELINE_CREATE="yes", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
 
@@ -269,12 +291,9 @@ def turn_on(if_new):
     if if_new and not can_snapshot():
         print("Snapshots skipped: the home folders aren't on their own btrfs subvolume.")
         return
-    if if_new:
-        cfg = configs()
-        ours = cfg.get(CONFIG) == HOME and interrupted()
-        if not ours and (CONFIG in cfg or home_config(cfg) is not None):
-            print("Snapshots are already set up on this computer. Left as they are.")
-            return
+    if if_new and setup_state(configs()) != "new":
+        print("Snapshots are already set up on this computer. Left as they are.")
+        return
     if check_ours() == "new":
         set_up()
     else:
@@ -292,12 +311,11 @@ def turn_on(if_new):
 
 
 def turn_off():
-    if check_ours() == "new":
-        print("Home folder snapshots are off.")
-        return
-    # The timer serves every config, so it stays: this one just stops taking part.
-    set_config(TIMELINE_CREATE="no")
-    print("Home folder snapshots are off. The ones you have are still there.")
+    state = check_ours()
+    if configs():   # also one whose setup didn't finish: its timer may be on
+        set_config(TIMELINE_CREATE="no")
+    print("Home folder snapshots are off." if state == "new" else
+          "Home folder snapshots are off. The ones you have are still there.")
 
 
 def change(every, keep):

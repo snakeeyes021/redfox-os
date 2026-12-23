@@ -160,7 +160,10 @@ class BackupsGroup(Adw.PreferencesGroup):
         self._show_hourly()
 
         self.list_row.set_subtitle(count_text(status["snapshots"]))
-        self.list_row.set_enable_expansion(bool(status["snapshots"]))
+        some = bool(status["snapshots"])
+        if some != self.list_row.get_enable_expansion():
+            self.list_row.set_enable_expansion(some)
+            self.list_row.set_expanded(False)   # allowing it also opens it
         for snapshot in sorted(status["snapshots"], key=lambda s: s["number"], reverse=True):
             row = Adw.ActionRow(title=when(snapshot["date"]), use_markup=False)
             # Snapper calls every scheduled one "timeline".
