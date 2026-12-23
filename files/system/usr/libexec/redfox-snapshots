@@ -1,0 +1,265 @@
+#!/usr/bin/python3 -I
+"""redfox-snapshots: scheduled btrfs snapshots of the home folders. Run as root.
+
+  status           JSON: whether they're on, how often they're taken, how many
+                   are kept, and the ones there are. Changes nothing.
+  on [--if-new]    turn them on. The first time: every night, keeping 7 daily
+                   and 4 weekly ones. An existing setup keeps its own numbers.
+                   With --if-new, an existing setup isn't touched at all.
+  off              stop taking new ones. The ones there are stay.
+  set [--every hour|night|week] [--hourly N] [--daily N] [--weekly N] [--monthly N]
+                   how often, and how many to keep of each.
+
+The settings are snapper's own, the ones Btrfs Assistant shows: the config
+named "root" (the name Bazzite uses) on /var/home, and snapper's timers. How
+often is snapper-timeline.timer's schedule, in a drop-in.
+
+This never deletes a config or a snapshot itself. In particular it doesn't run
+`snapper delete-config`, which deletes every snapshot of that config too.
+Snapper's own hourly cleanup removes the ones over the numbers to keep.
+
+RedFox Hub reads the status through redfox-snapshots-status, and changes
+things by running this with pkexec, which asks for a password.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = "/var/home"
+CONFIG = "root"
+TIMELINE = "snapper-timeline.timer"
+CLEANUP = "snapper-cleanup.timer"
+DROPIN = Path("/etc/systemd/system/snapper-timeline.timer.d/zz-redfox.conf")
+SCHEDULES = {"hour": "hourly", "night": "*-*-* 03:00:00", "week": "Mon *-*-* 03:00:00"}
+KEEP = ("hourly", "daily", "weekly", "monthly", "quarterly", "yearly")
+SETTABLE = KEEP[:4]
+FIRST_TIME = {"hourly": 0, "daily": 7, "weekly": 4, "monthly": 0, "quarterly": 0, "yearly": 0}
+MOST = 100
+ENV = {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root"}
+
+
+class Problem(Exception):
+    """Something to tell the person, in words."""
+
+
+def run(*argv):
+    """Run a command, give back what it printed, or raise Problem with what it said."""
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, env=ENV, check=False,
+                              stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Problem(f"Couldn't run {argv[0]}: {error}") from error
+    if done.returncode != 0:
+        said = (done.stderr or done.stdout).strip().splitlines()
+        raise Problem(said[-1] if said else f"{argv[0]} failed ({done.returncode})")
+    return done.stdout
+
+
+def snapper_json(*args):
+    try:
+        return json.loads(run("snapper", "--jsonout", *args))
+    except ValueError as error:
+        raise Problem(f"Couldn't read snapper's answer: {error}") from error
+
+
+def configs():
+    """Snapper's configs: name -> the folder it's for."""
+    return {c["config"]: c["subvolume"] for c in snapper_json("list-configs").get("configs", [])}
+
+
+def can_snapshot():
+    """/var/home is the top of a btrfs subvolume (its inode number is then always 256)."""
+    try:
+        return (run("findmnt", "-no", "FSTYPE", "-T", HOME).strip() == "btrfs"
+                and os.stat(HOME).st_ino == 256)
+    except (Problem, OSError):
+        return False
+
+
+def number(value):
+    """How many to keep. Snapper also takes a range like 2-10; its high end counts."""
+    match = re.fullmatch(r"(?:\d+-)?(\d+)", value or "")
+    return int(match[1]) if match else 0
+
+
+def limits(config):
+    return {k: number(config.get(f"TIMELINE_LIMIT_{k.upper()}")) for k in KEEP}
+
+
+def timer_on(unit):
+    done = subprocess.run(["systemctl", "is-enabled", "--quiet", unit], env=ENV, check=False,
+                          stdin=subprocess.DEVNULL, capture_output=True)
+    return done.returncode == 0
+
+
+def how_often():
+    """hour, night or week, or "other" for a schedule set somewhere else."""
+    shown = run("systemctl", "show", "-p", "TimersCalendar", "--value", TIMELINE)
+    times = re.findall(r"OnCalendar=(.*?) ;", shown)
+    if len(times) != 1:
+        return "other"
+    if times[0] in ("hourly", "*-*-* *:00:00"):
+        return "hour"
+    if re.fullmatch(r"\*-\*-\* \d\d:\d\d:\d\d", times[0]):
+        return "night"
+    if re.fullmatch(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \*-\*-\* \d\d:\d\d:\d\d", times[0]):
+        return "week"
+    return "other"
+
+
+def status():
+    """state: unavailable (not btrfs), new (never set up), elsewhere (snapper's root config is
+    for another folder, so it isn't ours to change) or ready."""
+    data = {"version": 1, "state": "ready", "on": False, "every": "night",
+            "keep": dict(FIRST_TIME), "snapshots": []}
+    if not can_snapshot():
+        return {**data, "state": "unavailable"}
+    folder = configs().get(CONFIG)
+    if folder is None:
+        return {**data, "state": "new"}
+    if folder != HOME:
+        return {**data, "state": "elsewhere"}
+    config = snapper_json("-c", CONFIG, "get-config")
+    listed = snapper_json("--iso", "-c", CONFIG, "list", "--disable-used-space",
+                          "--columns", "number,date,description")
+    data["on"] = config.get("TIMELINE_CREATE") == "yes" and timer_on(TIMELINE)
+    data["every"] = how_often()
+    data["keep"] = limits(config)
+    # Number 0 is the folder as it is now, not a snapshot.
+    data["snapshots"] = [{"number": s["number"], "date": s["date"],
+                          "description": s["description"]}
+                         for s in listed.get(CONFIG, []) if s["number"] != 0]
+    return data
+
+
+def set_config(**values):
+    run("snapper", "-c", CONFIG, "set-config", *(f"{k}={v}" for k, v in values.items()))
+
+
+def write_dropin(text):
+    DROPIN.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    DROPIN.write_text(text)
+    DROPIN.chmod(0o644)
+
+
+def set_schedule(every):
+    write_dropin("# How often home folder snapshots are taken, set by RedFox Hub or a setup profile.\n"
+                 "# If the computer is off at that time, it happens at the next start.\n"
+                 "[Timer]\n"
+                 "OnCalendar=\n"
+                 f"OnCalendar={SCHEDULES[every]}\n"
+                 "Persistent=true\n")
+    run("systemctl", "daemon-reload")
+    if timer_on(TIMELINE):
+        run("systemctl", "restart", TIMELINE)
+
+
+def limit_settings(keep):
+    return {f"TIMELINE_LIMIT_{k.upper()}": v for k, v in keep.items()}
+
+
+def check_ours():
+    """The state, if it's one this can change."""
+    if not can_snapshot():
+        raise Problem("Snapshots need the home folders on their own btrfs subvolume, "
+                      "and this computer's aren't.")
+    folder = configs().get(CONFIG)
+    if folder not in (None, HOME):
+        raise Problem(f"Snapshots are already set up for {folder}. Btrfs Assistant can change them.")
+    return "new" if folder is None else "ready"
+
+
+def turn_on(if_new):
+    if if_new and not can_snapshot():
+        print("Snapshots skipped: the home folders aren't on their own btrfs subvolume.")
+        return
+    if if_new and CONFIG in configs():
+        print("Snapshots are already set up on this computer. Left as they are.")
+        return
+    if check_ours() == "new":
+        run("snapper", "-c", CONFIG, "create-config", HOME)
+        set_config(TIMELINE_CREATE="yes", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
+        set_schedule("night")
+        run("systemctl", "enable", "--now", CLEANUP)
+    else:
+        # A setup that keeps none (as Bazzite's own command leaves it) would lose each
+        # snapshot at the next cleanup. Whether there's a cleanup at all stays as it was:
+        # turning it on here could delete snapshots someone chose to keep.
+        now = limits(snapper_json("-c", CONFIG, "get-config"))
+        numbers = {} if any(now.values()) else limit_settings(FIRST_TIME)
+        set_config(TIMELINE_CREATE="yes", **numbers)
+        if numbers:
+            set_schedule("night")
+    run("systemctl", "enable", "--now", TIMELINE)
+    print("Home folder snapshots are on.")
+
+
+def turn_off():
+    if check_ours() == "new":
+        print("Home folder snapshots are off.")
+        return
+    # The timer serves every config, so it stays: this one just stops taking part.
+    set_config(TIMELINE_CREATE="no")
+    print("Home folder snapshots are off. The ones you have are still there.")
+
+
+def change(every, keep):
+    if check_ours() == "new":
+        raise Problem("Turn snapshots on first.")
+    keep = {k: v for k, v in keep.items() if v is not None}
+    now = limits(snapper_json("-c", CONFIG, "get-config"))
+    if every == "hour" and not {**now, **keep}["hourly"]:
+        keep["hourly"] = 24   # otherwise only one a day would be kept
+    if not any({**now, **keep}.values()):
+        raise Problem("Keep at least one snapshot, or turn snapshots off.")
+    if keep:
+        set_config(**limit_settings(keep))
+    if every:
+        set_schedule(every)
+    print("Snapshot settings changed.")
+
+
+def how_many(text):
+    if not re.fullmatch(r"[0-9]{1,3}", text) or int(text) > MOST:
+        raise argparse.ArgumentTypeError(f"a number from 0 to {MOST}")
+    return int(text)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="redfox-snapshots", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status")
+    sub.add_parser("on").add_argument("--if-new", action="store_true")
+    sub.add_parser("off")
+    p_set = sub.add_parser("set")
+    p_set.add_argument("--every", choices=list(SCHEDULES))
+    for kind in SETTABLE:
+        p_set.add_argument(f"--{kind}", type=how_many)
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        print("redfox-snapshots: run this as root (RedFox Hub asks for your password)",
+              file=sys.stderr)
+        return 1
+    os.umask(0o022)
+    try:
+        if args.command == "status":
+            print(json.dumps(status()))
+        elif args.command == "on":
+            turn_on(args.if_new)
+        elif args.command == "off":
+            turn_off()
+        else:
+            change(args.every, {k: getattr(args, k) for k in SETTABLE})
+    except (Problem, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

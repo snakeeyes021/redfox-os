@@ -38,4 +38,27 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/redfox-system-action</annotate>
   </action>
+
+  <action id="tech.redfoxlabs.hub.snapshots">
+    <description>Change home folder snapshots</description>
+    <message>Changing home folder snapshots for the whole computer needs your password.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/redfox-snapshots</annotate>
+  </action>
+
+  <!-- Reads only: the settings, and each snapshot's number, date and description. -->
+  <action id="tech.redfoxlabs.hub.snapshots-status">
+    <description>See home folder snapshots</description>
+    <message>Seeing home folder snapshots needs your password.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/redfox-snapshots-status</annotate>
+  </action>
 </policyconfig>

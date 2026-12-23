@@ -1,0 +1,319 @@
+"""Home folder snapshots: the helper that changes snapper's settings, the profiles that turn
+them on, and Hub's Backups group. Every command is a stand-in: nothing here runs snapper,
+and no files are written or deleted.
+
+    python3 -m unittest tests.test_redfox_snapshots
+"""
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+import unittest.mock
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SYSTEM = ROOT / "files/system/usr"
+HELPER = SYSTEM / "libexec/redfox-snapshots"
+STATUS_HELPER = SYSTEM / "libexec/redfox-snapshots-status"
+POLICY = SYSTEM / "share/polkit-1/actions/tech.redfoxlabs.Hub.policy"
+JUSTFILE = SYSTEM / "share/ublue-os/just/60-custom.just"
+
+loader = importlib.machinery.SourceFileLoader("redfox_snapshots", str(HELPER))
+spec = importlib.util.spec_from_loader("redfox_snapshots", loader)
+rs = importlib.util.module_from_spec(spec)
+loader.exec_module(rs)
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    sys.path.insert(0, str(ROOT / "files/hub/src"))
+    from redfox_hub import backups
+except (ImportError, ValueError):  # no GTK 4 / libadwaita here
+    backups = None
+
+
+class FakeComputer:
+    """Answers snapper, systemctl and findmnt, and remembers what was asked."""
+
+    def __init__(self, configs=None, config=None, fstype="btrfs", enabled=(),
+                 calendar="*-*-* *:00:00", snapshots=()):
+        self.configs = dict(configs or {})
+        self.config = dict(config or {})
+        self.fstype = fstype
+        self.enabled = set(enabled)
+        self.calendar = calendar
+        self.snapshots = list(snapshots)
+        self.calls = []
+
+    def __call__(self, argv, **_kwargs):
+        argv = list(argv)
+        self.calls.append(argv)
+        out, code = "", 0
+        if argv[0] == "findmnt":
+            out = self.fstype + "\n"
+        elif argv[0] == "snapper":
+            out = self.snapper([a for a in argv[1:] if a not in ("--jsonout", "--iso")])
+        elif argv[:2] == ["systemctl", "is-enabled"]:
+            code = 0 if argv[-1] in self.enabled else 1
+        elif argv[:2] == ["systemctl", "enable"]:
+            self.enabled |= set(argv[3:])
+        elif argv[:2] == ["systemctl", "show"]:
+            out = f"{{ OnCalendar={self.calendar} ; next_elapse=Wed 2026-12-23 03:00:00 EST }}\n"
+        return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
+
+    def snapper(self, args):
+        if args == ["list-configs"]:
+            return json.dumps({"configs": [{"config": c, "subvolume": s}
+                                           for c, s in self.configs.items()]})
+        assert args[:2] == ["-c", "root"], args
+        if args[2] == "create-config":
+            self.configs["root"] = args[3]
+            # What snapper's own template sets.
+            self.config = {"TIMELINE_CREATE": "yes", "TIMELINE_LIMIT_HOURLY": "10",
+                           "TIMELINE_LIMIT_DAILY": "10", "TIMELINE_LIMIT_WEEKLY": "0",
+                           "TIMELINE_LIMIT_MONTHLY": "10", "TIMELINE_LIMIT_YEARLY": "10"}
+        elif args[2] == "set-config":
+            self.config.update(a.split("=", 1) for a in args[3:])
+        elif args[2] == "get-config":
+            return json.dumps(self.config)
+        elif args[2] == "list":
+            return json.dumps({"root": self.snapshots})
+        else:
+            raise AssertionError(f"unexpected: {args}")
+        return ""
+
+
+READY = {"TIMELINE_CREATE": "yes", "TIMELINE_CLEANUP": "yes", "TIMELINE_LIMIT_HOURLY": "0",
+         "TIMELINE_LIMIT_DAILY": "7", "TIMELINE_LIMIT_WEEKLY": "4", "TIMELINE_LIMIT_MONTHLY": "0"}
+
+
+class HelperCase(unittest.TestCase):
+    def setUp(self):
+        self.dropins = []   # what the timer's drop-in was set to
+        for patch in (unittest.mock.patch.object(rs, "write_dropin", self.dropins.append),
+                      unittest.mock.patch.object(rs.os, "geteuid", lambda: 0),
+                      unittest.mock.patch.object(rs.os, "umask", lambda _m: 0),
+                      unittest.mock.patch.object(rs.os, "stat", self.fake_stat)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.inode = 256
+
+    def fake_stat(self, path, *args, **kwargs):
+        if path == rs.HOME:
+            return unittest.mock.Mock(st_ino=self.inode)
+        return os.lstat(path)
+
+    def do(self, computer, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(rs.subprocess, "run", computer), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = rs.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def changed(self, computer):
+        """The calls that change something."""
+        return [c for c in computer.calls
+                if c[0] == "snapper" and {"create-config", "set-config"} & set(c)
+                or c[0] == "systemctl" and c[1] not in ("is-enabled", "show")]
+
+
+class TestOn(HelperCase):
+    def test_first_time(self):
+        pc = FakeComputer()
+        self.assertEqual(self.do(pc, "on", "--if-new")[0], 0)
+        self.assertEqual(pc.configs, {"root": "/var/home"})
+        self.assertEqual(pc.config["TIMELINE_CREATE"], "yes")
+        self.assertEqual(rs.limits(pc.config), {"hourly": 0, "daily": 7, "weekly": 4,
+                                                "monthly": 0, "quarterly": 0, "yearly": 0})
+        self.assertEqual(pc.enabled, {rs.TIMELINE, rs.CLEANUP})
+        text = self.dropins[-1]
+        self.assertIn("[Timer]\nOnCalendar=\nOnCalendar=*-*-* 03:00:00\nPersistent=true\n", text)
+        self.assertIn(["systemctl", "daemon-reload"], pc.calls)
+
+    def test_a_profile_leaves_an_existing_setup_alone(self):
+        for configs in ({"root": "/var/home"}, {"root": "/"}):
+            pc = FakeComputer(configs, READY)
+            self.assertEqual(self.do(pc, "on", "--if-new")[0], 0)
+            self.assertEqual(self.changed(pc), [])
+            self.assertEqual(self.dropins, [])
+
+    def test_a_profile_skips_a_computer_that_cant(self):
+        pc = FakeComputer(fstype="ext4")
+        code, out, _err = self.do(pc, "on", "--if-new")
+        self.assertEqual((code, self.changed(pc)), (0, []))
+        self.assertIn("skipped", out)
+
+    def test_hubs_switch_keeps_the_numbers_and_schedule_there_are(self):
+        pc = FakeComputer({"root": "/var/home"}, {**READY, "TIMELINE_CREATE": "no",
+                                                  "TIMELINE_CLEANUP": "no"})
+        self.assertEqual(self.do(pc, "on")[0], 0)
+        self.assertEqual(pc.config, {**READY, "TIMELINE_CLEANUP": "no"})
+        self.assertEqual(pc.enabled, {rs.TIMELINE})   # no cleanup that wasn't there
+        self.assertEqual(self.dropins, [])
+
+    def test_a_setup_that_keeps_none_gets_numbers(self):
+        none = {k: "0" if "LIMIT" in k else v for k, v in READY.items()}
+        pc = FakeComputer({"root": "/var/home"}, none)
+        self.assertEqual(self.do(pc, "on")[0], 0)
+        self.assertEqual(rs.limits(pc.config)["daily"], 7)
+        self.assertEqual(len(self.dropins), 1)
+
+    def test_not_a_subvolume(self):
+        self.inode = 1234
+        pc = FakeComputer()
+        code, _out, err = self.do(pc, "on")
+        self.assertEqual((code, self.changed(pc)), (1, []))
+        self.assertIn("btrfs", err)
+
+    def test_another_folders_config_isnt_changed(self):
+        for args in (["on"], ["off"], ["set", "--daily", "3"]):
+            pc = FakeComputer({"root": "/"}, READY)
+            code, _out, err = self.do(pc, *args)
+            self.assertEqual((code, self.changed(pc)), (1, []), args)
+            self.assertIn("Btrfs Assistant", err)
+
+
+class TestOffAndSet(HelperCase):
+    def test_off_only_stops_new_ones(self):
+        pc = FakeComputer({"root": "/var/home"}, READY, enabled=[rs.TIMELINE, rs.CLEANUP])
+        self.assertEqual(self.do(pc, "off")[0], 0)
+        self.assertEqual(self.changed(pc),
+                         [["snapper", "-c", "root", "set-config", "TIMELINE_CREATE=no"]])
+
+    def test_set(self):
+        pc = FakeComputer({"root": "/var/home"}, READY, enabled=[rs.TIMELINE])
+        self.assertEqual(self.do(pc, "set", "--every", "week", "--weekly", "8")[0], 0)
+        self.assertEqual(rs.limits(pc.config)["weekly"], 8)
+        self.assertEqual(rs.limits(pc.config)["daily"], 7)
+        self.assertIn("OnCalendar=Mon *-*-* 03:00:00", self.dropins[-1])
+        self.assertIn(["systemctl", "restart", rs.TIMELINE], pc.calls)
+
+    def test_hourly_keeps_hourly_ones(self):
+        pc = FakeComputer({"root": "/var/home"}, READY)
+        self.do(pc, "set", "--every", "hour")
+        self.assertEqual(rs.limits(pc.config)["hourly"], 24)
+
+    def test_keeping_none_is_refused(self):
+        pc = FakeComputer({"root": "/var/home"}, READY)
+        self.assertEqual(self.do(pc, "set", "--daily", "0", "--weekly", "0")[0], 1)
+        self.assertEqual(self.changed(pc), [])
+
+    def test_bad_values_are_refused(self):
+        for args in (["set", "--daily", "-1"], ["set", "--daily", "101"], ["set", "--daily", "7 A=b"],
+                     ["set", "--every", "minute"], ["delete"], []):
+            pc = FakeComputer({"root": "/var/home"}, READY)
+            with self.assertRaises(SystemExit):
+                self.do(pc, *args)
+            self.assertEqual(pc.calls, [])
+
+    def test_nothing_deletes(self):
+        code = "\n".join(line for line in HELPER.read_text().split('"""')[2].splitlines()
+                         if not line.strip().startswith("#"))
+        self.assertNotRegex(code, r"delete|cleanup\"|unlink|rmtree|\brm\b")
+
+
+class TestStatus(HelperCase):
+    def status(self, pc):
+        code, out, _err = self.do(pc, "status")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.changed(pc), [])
+        return json.loads(out)
+
+    def test_ready(self):
+        data = self.status(FakeComputer(
+            {"root": "/var/home"}, {**READY, "TIMELINE_LIMIT_MONTHLY": "2-6"},
+            enabled=[rs.TIMELINE], calendar="*-*-* 03:00:00",
+            snapshots=[{"number": 0, "date": "", "description": "current"},
+                       {"number": 4, "date": "2026-12-22 03:00:01", "description": "timeline"}]))
+        self.assertEqual((data["state"], data["on"], data["every"]), ("ready", True, "night"))
+        self.assertEqual(data["keep"]["monthly"], 6)
+        self.assertEqual(data["snapshots"], [{"number": 4, "date": "2026-12-22 03:00:01",
+                                              "description": "timeline"}])
+
+    def test_off_when_either_half_is(self):
+        self.assertFalse(self.status(FakeComputer({"root": "/var/home"}, READY))["on"])
+        self.assertFalse(self.status(FakeComputer(
+            {"root": "/var/home"}, {**READY, "TIMELINE_CREATE": "no"},
+            enabled=[rs.TIMELINE]))["on"])
+
+    def test_schedules(self):
+        for calendar, every in (("*-*-* *:00:00", "hour"), ("hourly", "hour"),
+                                ("*-*-* 01:30:00", "night"), ("Mon *-*-* 03:00:00", "week"),
+                                ("*-*-01 00:00:00", "other")):
+            pc = FakeComputer({"root": "/var/home"}, READY, calendar=calendar)
+            self.assertEqual(self.status(pc)["every"], every, calendar)
+
+    def test_other_states(self):
+        self.assertEqual(self.status(FakeComputer(fstype="xfs"))["state"], "unavailable")
+        self.assertEqual(self.status(FakeComputer())["state"], "new")
+        self.assertEqual(self.status(FakeComputer({"root": "/"}))["state"], "elsewhere")
+
+
+class TestPermissions(unittest.TestCase):
+    def test_only_reading_needs_no_password(self):
+        text = POLICY.read_text()
+        free = [a for a in re.findall(r"<action .*?</action>", text, re.S)
+                if "<allow_active>yes</allow_active>" in a]
+        self.assertEqual(len(free), 1)
+        self.assertIn(">/usr/libexec/redfox-snapshots-status</annotate>", free[0])
+        self.assertIn(">/usr/libexec/redfox-snapshots</annotate>", text)
+
+    def test_the_reader_takes_no_arguments(self):
+        done = subprocess.run(["bash", "-p", str(STATUS_HELPER), "off"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertTrue(STATUS_HELPER.read_text().rstrip().endswith(
+            "exec /usr/libexec/redfox-snapshots status"))
+
+    def test_both_can_run(self):
+        for helper in (HELPER, STATUS_HELPER):
+            self.assertTrue(os.access(helper, os.X_OK), helper)
+
+
+class TestProfiles(unittest.TestCase):
+    def test_matt_and_normie_only(self):
+        text = JUSTFILE.read_text()
+        for profile, wanted in (("matt", True), ("normie", True), ("dewy", False), ("fedora", False)):
+            steps = re.search(rf"^configure-{profile}:(.*)$", text, re.M)[1].split()
+            self.assertEqual("enable-snapshots" in steps, wanted, profile)
+        self.assertIn("sudo /usr/libexec/redfox-snapshots on --if-new", text)
+
+
+@unittest.skipIf(backups is None, "RedFox Hub's libraries aren't here")
+class TestHub(unittest.TestCase):
+    STATUS = {"every": "night", "snapshots": [{"number": 1}],
+              "keep": {"hourly": 0, "daily": 7, "weekly": 4, "monthly": 0}}
+
+    def test_only_what_changed_is_sent(self):
+        keep = self.STATUS["keep"]
+        self.assertEqual(backups.changes(self.STATUS, "night", keep), [])
+        self.assertEqual(backups.changes(self.STATUS, "hour", {**keep, "hourly": 24}),
+                         ["--every", "hour", "--hourly", "24"])
+        self.assertEqual(backups.changes(self.STATUS, None, {**keep, "daily": 3}), ["--daily", "3"])
+
+    def test_asks_before_keeping_fewer(self):
+        keep = self.STATUS["keep"]
+        self.assertTrue(backups.keeps_fewer(self.STATUS, {**keep, "daily": 3}))
+        self.assertFalse(backups.keeps_fewer(self.STATUS, {**keep, "daily": 9}))
+        self.assertFalse(backups.keeps_fewer({**self.STATUS, "snapshots": []}, {**keep, "daily": 3}))
+
+    def test_dates(self):
+        with unittest.mock.patch.object(backups.updates, "twelve_hour", lambda: False):
+            self.assertEqual(backups.when("2026-12-22 03:00:01"), "Tuesday, 22 December 2026, 03:00")
+        self.assertEqual(backups.when("whenever"), "whenever")
+
+    def test_hubs_choices_are_the_helpers(self):
+        self.assertEqual([e for e, _name in backups.EVERY], list(rs.SCHEDULES))
+        self.assertEqual(tuple(k for k, _title in backups.KEEP), rs.SETTABLE)
+        self.assertEqual(backups.MOST, rs.MOST)
+
+
+if __name__ == "__main__":
+    unittest.main()

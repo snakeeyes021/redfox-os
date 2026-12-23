@@ -75,10 +75,10 @@ class TestToggles(unittest.TestCase):
         run = fake_run({})
         with unittest.mock.patch.object(rt.subprocess, "run", run):
             self.assertEqual(rt.main(["on", "tailscale"]), 0)
-            self.assertEqual(rt.main(["off", "snapshots"]), 0)
+            self.assertEqual(rt.main(["off", "automount"]), 0)
         self.assertEqual(run.calls, [
             ["pkexec", rt.SYSTEM_HELPER, "tailscale", "on"],
-            ["pkexec", rt.SYSTEM_HELPER, "snapshots", "off"],
+            ["pkexec", rt.SYSTEM_HELPER, "automount", "off"],
         ])
 
     def test_user_toggles_run_as_the_user(self):

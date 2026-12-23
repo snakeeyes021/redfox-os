@@ -68,10 +68,6 @@ TOGGLES = [
          subtitle="Another device on the network can turn this computer on (wired network only)",
          system=True, **ujust_status("wol", {"enable", "force-enable"})),
     # Storage
-    dict(id="snapshots", group="storage", title="Home Folder Snapshots",
-         subtitle="Regular snapshots of your files, so you can get earlier versions back. "
-                  "They take up disk space over time.",
-         system=True, **ujust_status("configure-snapshots", {"enable"})),
     dict(id="automount", group="storage", title="Mount Internal Drives at Startup",
          subtitle="Labelled partitions on other internal drives open under /run/media/system",
          system=True, **ujust_status("automounting", {"enable"})),

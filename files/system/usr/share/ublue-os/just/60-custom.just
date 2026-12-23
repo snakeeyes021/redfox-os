@@ -558,6 +558,16 @@ enable-clamav-weekly:
 disable-clamav-weekly:
     sudo systemctl disable --now clamscan-weekly.timer clamav-freshclam.service
 
+# Nightly snapshots of the home folders, to get deleted files back (keeps 7 daily and 4 weekly ones)
+enable-snapshots:
+    #!/usr/bin/bash
+    set -euo pipefail
+    LOG_FILE="${XDG_RUNTIME_DIR:-$HOME/.cache}/redfox-bootstrap-current.log"
+    # A setup that's already there stays as it is.
+    if ! sudo /usr/libexec/redfox-snapshots on --if-new; then
+        echo "- Home folder snapshots skipped (they couldn't be turned on; see RedFox Hub's Storage section)" >> "$LOG_FILE"
+    fi
+
 # Create and enable a swapfile (Default: 16G)
 add-swap size="16G":
     #!/usr/bin/bash
@@ -894,7 +904,7 @@ configure-music: enable-midikeep
 configure-dev: configure-vscode configure-cursor
 
 # Configure Matt's Environment
-configure-matt: redfox-enforce-config apply-hardware-quirks add-swap configure-nordvpn reset-hostname configure-keybindings-default configure-dev configure-text-editor-dev configure-terminal-matt configure-powersaver-no-suspend configure-xway-scale-off configure-music configure-autostart-tray create-dev-folder enable-unblank
+configure-matt: redfox-enforce-config apply-hardware-quirks add-swap enable-snapshots configure-nordvpn reset-hostname configure-keybindings-default configure-dev configure-text-editor-dev configure-terminal-matt configure-powersaver-no-suspend configure-xway-scale-off configure-music configure-autostart-tray create-dev-folder enable-unblank
 
 # A dev folder in your home folder (~/dev)
 create-dev-folder:
@@ -1007,7 +1017,7 @@ configure-dewy: redfox-enforce-config configure-keybindings-default configure-te
 configure-fedora: configure-keybindings-default configure-text-editor-reset reset-hostname configure-powersaver-default configure-xway-scale-on disable-unblank
 
 # Configure Normie's Environment
-configure-normie: configure-keybindings-default configure-text-editor-reset reset-hostname configure-terminal-default configure-powersaver-no-suspend configure-xway-scale-off enable-unblank
+configure-normie: configure-keybindings-default configure-text-editor-reset reset-hostname enable-snapshots configure-terminal-default configure-powersaver-no-suspend configure-xway-scale-off enable-unblank
 
 
 # --- LAYOUT MOLECULES (UX/Behavior/Positioning) ---

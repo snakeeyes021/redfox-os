@@ -1,0 +1,7 @@
+#!/usr/bin/bash -p
+# Prints home folder snapshots' settings and dates, for RedFox Hub's Storage
+# section. Snapper shows them only to root, so Hub runs this with pkexec. It
+# needs no password (polkit action tech.redfoxlabs.hub.snapshots-status), so it
+# takes no arguments and only ever reads.
+[ $# -eq 0 ] || { echo "Usage: $0" >&2; exit 2; }
+exec /usr/libexec/redfox-snapshots status

@@ -1,6 +1,6 @@
 """The setting sections in Hub's sidebar: Desktop (the layout picker, extra
-dimming, clicking an open app, apps at login), Services, Storage, Sound &
-Music (with the MIDI archive) and Terminal.
+dimming, clicking an open app, apps at login), Services, Storage (with
+Backups), Sound & Music (with the MIDI archive) and Terminal.
 
 The on/off settings in Services, Storage, Sound & Music and Terminal come
 from `redfox-toggles`, which also changes them (asking for a password through
@@ -8,7 +8,7 @@ polkit for the system-wide ones)."""
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import actions, host
+from . import actions, backups, host
 from .paths import LAYOUTS
 from .window import Section
 
@@ -122,6 +122,9 @@ class SettingsSection(Section):
             self._build_desktop(page)
         else:
             self._build_toggles(page, kind)
+        if kind == "storage":
+            self.backups = backups.BackupsGroup(window)
+            page.add(self.backups)
 
     def _build_desktop(self, page):
         desktop = Adw.PreferencesGroup()
@@ -200,6 +203,8 @@ class SettingsSection(Section):
         actions.load(self._on_actions)
         if self.kind == "sound":
             host.run_json(["midikeep", "data-dir", "--json"], self._on_midi)
+        if self.kind == "storage":
+            self.backups.load()
 
     # Clicking an open app
 
