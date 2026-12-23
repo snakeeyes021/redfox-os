@@ -100,7 +100,7 @@ class BackupsGroup(Adw.PreferencesGroup):
             subtitle="Look inside a snapshot and get files back")
         self.assistant.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
         self.assistant.connect("activated",
-                               lambda *_: host.run(["btrfs-assistant-launcher"]))
+                               lambda *_: host.open_app(["btrfs-assistant-launcher"]))
         self.add(self.assistant)
 
         window.connect("notify::is-active", self._on_window_active)

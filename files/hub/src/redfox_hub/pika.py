@@ -106,7 +106,9 @@ def backups(folder=None):
             check_format(backup)
             if not isinstance(backup["id"], str):
                 raise Unknown("id")
-            found.append({"id": backup["id"], "name": str(name(backup)),
+            title = str(name(backup))
+            (backup["id"] + title).encode()   # broken characters can't be shown
+            found.append({"id": backup["id"], "name": title,
                           "schedule": schedule(backup)})
     except ODD as error:
         raise Unknown(str(error)) from error
@@ -130,6 +132,7 @@ class PikaGroup(Adw.PreferencesGroup):
         self.window = window
         self.rows = []
         self.installed = False
+        self.showing = None
         self.app_row = Adw.ActionRow(title="Pika Backup", activatable=True)
         self.app_icon = Gtk.Image()
         self.app_row.add_suffix(self.app_icon)
@@ -146,9 +149,6 @@ class PikaGroup(Adw.PreferencesGroup):
 
     def _show(self, installed):
         self.installed = installed
-        for row in self.rows:
-            self.remove(row)
-        self.rows = []
         found, text = [], f"{WHAT}. Get it in Software."
         if installed:
             try:
@@ -156,6 +156,14 @@ class PikaGroup(Adw.PreferencesGroup):
                 text = "Add a backup, or get files back" if found else f"{WHAT}. None set up."
             except Unknown:
                 text = CANT_READ
+        # Hub coming back to the front reads this again. New rows then would take the place
+        # of one that's just being clicked, so they're only made when something changed.
+        if self.showing == (installed, found, text):
+            return
+        self.showing = (installed, found, text)
+        for row in self.rows:
+            self.remove(row)
+        self.rows = []
         self.app_row.set_subtitle(text)
         self.app_icon.set_from_icon_name("adw-external-link-symbolic" if installed
                                          else "go-next-symbolic")
@@ -173,13 +181,10 @@ class PikaGroup(Adw.PreferencesGroup):
 
     def _on_app(self, _row):
         if self.installed:
-            host.run(["flatpak", "run", APP], on_done=self._on_opened)
+            host.open_app(["flatpak", "run", APP],
+                          on_failed=lambda: self.window.toast("Pika Backup didn't open"))
         else:
             self.window.open_page("apps")
-
-    def _on_opened(self, returncode, _output):
-        if returncode != 0:
-            self.window.toast("Pika Backup didn't open")
 
     def _on_backup(self, _row, backup_id):
         """Pika Backup at this backup's schedule."""

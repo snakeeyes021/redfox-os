@@ -102,6 +102,7 @@ class TestPika(unittest.TestCase):
     def test_what_it_doesnt_know_is_never_a_crash(self):
         for bad in ("", "{", "null", "{}", '"text"', b"\xff\xfe", "[1]", "[null]", "[" * 100000,
                     [{}], [backup(config_version=3)], [backup(config_version="x")],
+                    '[{"id": "a", "title": "x\\ud800", "repo": {"type": "Remote"}}]',
                     [backup(id=5)], [backup(repo=None)], [backup(title=5)],
                     [backup(schedule="x")], [backup(schedule={"enabled": True})],
                     [backup(schedule={"enabled": True, "frequency": "Yearly"})],

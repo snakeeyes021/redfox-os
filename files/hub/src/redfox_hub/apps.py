@@ -79,7 +79,7 @@ class AppsSection(Section):
         icon.add_css_class("lowres-icon")
         row.add_prefix(icon)
         row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
-        row.connect("activated", lambda *_: host.run(["flatpak", "run", BAZAAR]))
+        row.connect("activated", lambda *_: host.open_app(["flatpak", "run", BAZAAR]))
         more.add(row)
         self.page.add(more)
         host.run(["flatpak", "info", "--show-ref", BAZAAR],

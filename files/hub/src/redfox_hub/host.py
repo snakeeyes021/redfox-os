@@ -17,14 +17,21 @@ import time
 from gi.repository import GLib
 
 
-def _env():
+# An app that stops with an error this soon after starting didn't open, in seconds.
+OPENING = 15
+
+
+def _env(own_language=False):
+    """The commands Hub reads answer in English; an app it opens uses the person's language."""
     env = dict(os.environ)
-    env["LC_ALL"] = "C.UTF-8"
+    if not own_language:
+        env["LC_ALL"] = "C.UTF-8"
     env.pop("PYTHONPATH", None)
     return env
 
 
-def run(argv, on_done=None, on_line=None, on_partial=None, input_text=None):
+def run(argv, on_done=None, on_line=None, on_partial=None, input_text=None,
+        own_language=False):
     """Run argv in a thread.
 
     on_line(line) is called for each finished line of output (stdout and
@@ -33,7 +40,8 @@ def run(argv, on_done=None, on_line=None, on_partial=None, input_text=None):
     line as it's redrawn (at most a few times a second), and None once it's
     finished. All callbacks run on the main loop. Returns the thread.
     input_text, if given, is written to the command's stdin (for secrets,
-    which must never be arguments).
+    which must never be arguments). own_language leaves the command's
+    language alone, for one that people see (see open_app).
     """
 
     def worker():
@@ -42,7 +50,7 @@ def run(argv, on_done=None, on_line=None, on_partial=None, input_text=None):
             proc = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
-                bufsize=0, env=_env())
+                bufsize=0, env=_env(own_language))
         except OSError as error:
             message = f"Couldn't run {argv[0]}: {error.strerror}"
             if on_done:
@@ -117,6 +125,18 @@ def run(argv, on_done=None, on_line=None, on_partial=None, input_text=None):
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
     return thread
+
+
+def open_app(argv, on_failed=None):
+    """Open an app, in the person's own language. on_failed() is called if it stops with an
+    error straight away; one that stops later had opened."""
+    started = time.monotonic()
+
+    def done(returncode, _output):
+        if on_failed and returncode != 0 and time.monotonic() - started < OPENING:
+            on_failed()
+
+    return run(argv, on_done=done, own_language=True)
 
 
 def run_json(argv, on_done):
