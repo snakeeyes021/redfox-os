@@ -8,7 +8,7 @@ polkit for the system-wide ones)."""
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import actions, backups, host
+from . import actions, backups, host, pika
 from .paths import LAYOUTS
 from .window import Section
 
@@ -125,6 +125,8 @@ class SettingsSection(Section):
         if kind == "storage":
             self.backups = backups.BackupsGroup(window)
             page.add(self.backups)
+            self.pika = pika.PikaGroup(window)
+            page.add(self.pika)
 
     def _build_desktop(self, page):
         desktop = Adw.PreferencesGroup()
@@ -205,6 +207,7 @@ class SettingsSection(Section):
             host.run_json(["midikeep", "data-dir", "--json"], self._on_midi)
         if self.kind == "storage":
             self.backups.load()
+            self.pika.load()
 
     # Clicking an open app
 

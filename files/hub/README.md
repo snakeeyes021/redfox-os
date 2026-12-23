@@ -20,4 +20,4 @@ To try it from the source tree without installing: `python3 -c 'import sys; sys.
 
 ## Packaging
 
-Hub is part of the image, not a Flatpak: it's specific to RedFoxOS and wouldn't help on another system. It runs the image's commands directly: `redfox-updates`, `redfox-autostart`, `redfox-layout`, `redfox-software`, `redfox-rollback-helper`, `redfox-snapshots` (home folder snapshots, in `/usr/libexec`), `midikeep`, `gsettings`, `flatpak` and `systemctl`. Those commands belong to the image, not to Hub, and work the same in a terminal.
+Hub is part of the image, not a Flatpak: it's specific to RedFoxOS and wouldn't help on another system. It runs the image's commands directly: `redfox-updates`, `redfox-autostart`, `redfox-layout`, `redfox-software`, `redfox-rollback-helper`, `redfox-snapshots` (home folder snapshots, in `/usr/libexec`), `midikeep`, `gsettings`, `flatpak` and `systemctl`. Those commands belong to the image, not to Hub, and work the same in a terminal. It also reads Pika Backup's own files, to list the backups set up there.
