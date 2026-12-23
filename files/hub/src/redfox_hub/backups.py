@@ -19,7 +19,7 @@ SWITCH_SUBTITLE = ("Earlier versions of everyone's files, for getting back ones 
 # Why the switch can't be used, by the status's state.
 CANT = {
     "unavailable": "Not possible on this computer: the home folders need their own btrfs subvolume",
-    "elsewhere": "Already set up for another folder. Btrfs Assistant can change it.",
+    "elsewhere": "Already set up another way. Btrfs Assistant can change it.",
 }
 EVERY = [("hour", "Every Hour"), ("night", "Every Night"), ("week", "Every Week")]
 OTHER = "Other"   # a schedule set outside Hub that isn't one of these

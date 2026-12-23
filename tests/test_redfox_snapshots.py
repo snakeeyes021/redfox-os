@@ -1,18 +1,21 @@
 """Home folder snapshots: the helper that changes snapper's settings, the profiles that turn
-them on, and Hub's Backups group. Every command is a stand-in: nothing here runs snapper,
-and no files are written or deleted.
+them on, and Hub's Backups group. Every command is a stand-in: nothing here runs snapper;
+only the drop-in writer tests write files, inside a temporary folder of their own.
 
     python3 -m unittest tests.test_redfox_snapshots
 """
 
+import errno
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -139,11 +142,12 @@ class TestOn(HelperCase):
         self.assertIn(["systemctl", "daemon-reload"], pc.calls)
 
     def test_a_profile_leaves_an_existing_setup_alone(self):
-        for configs in ({"root": "/var/home"}, {"root": "/"}):
+        for configs in ({"root": "/var/home"}, {"root": "/"}, {"home": "/var/home"},
+                        {"root": "/", "home": "/var/home"}):
             pc = FakeComputer(configs, READY)
-            self.assertEqual(self.do(pc, "on", "--if-new")[0], 0)
-            self.assertEqual(self.changed(pc), [])
-            self.assertEqual(self.dropins, [])
+            code, out, _err = self.do(pc, "on", "--if-new")
+            self.assertEqual((code, self.changed(pc), self.dropins), (0, [], []), configs)
+            self.assertIn("already set up", out)
 
     def test_a_profile_skips_a_computer_that_cant(self):
         pc = FakeComputer(fstype="ext4")
@@ -174,11 +178,13 @@ class TestOn(HelperCase):
         self.assertIn("btrfs", err)
 
     def test_another_folders_config_isnt_changed(self):
-        for args in (["on"], ["off"], ["set", "--daily", "3"]):
-            pc = FakeComputer({"root": "/"}, READY)
-            code, _out, err = self.do(pc, *args)
-            self.assertEqual((code, self.changed(pc)), (1, []), args)
-            self.assertIn("Btrfs Assistant", err)
+        for configs in ({"root": "/"}, {"home": "/var/home"}, {"root": "/", "home": "/var/home"}):
+            for args in (["on"], ["off"], ["set", "--daily", "3"]):
+                pc = FakeComputer(configs, READY)
+                code, _out, err = self.do(pc, *args)
+                self.assertEqual((code, self.changed(pc), self.dropins), (1, [], []),
+                                 (configs, args))
+                self.assertIn("Btrfs Assistant", err)
 
 
 class TestOffAndSet(HelperCase):
@@ -215,9 +221,71 @@ class TestOffAndSet(HelperCase):
             self.assertEqual(pc.calls, [])
 
     def test_nothing_deletes(self):
-        code = "\n".join(line for line in HELPER.read_text().split('"""')[2].splitlines()
+        code = "\n".join(line for line in HELPER.read_text().split('"""', 2)[2].splitlines()
                          if not line.strip().startswith("#"))
-        self.assertNotRegex(code, r"delete|cleanup\"|unlink|rmtree|\brm\b")
+        self.assertNotRegex(code, r"delete|cleanup\"|rmtree|\brm\b|os\.remove")
+        # Only a failed temp drop-in file may ever be unlinked.
+        self.assertEqual(re.findall(r"\bunlink\b.*", code), ["unlink(tmp)"])
+
+
+class TestWriteDropin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="redfox-snapshots-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_writes_atomically_with_mode_644(self):
+        dropin = self.root / "snapper-timeline.timer.d" / "zz-redfox.conf"
+        with unittest.mock.patch.object(rs, "DROPIN", dropin):
+            rs.write_dropin("[Timer]\nOnCalendar=hourly\n")
+        self.assertFalse(dropin.is_symlink())
+        self.assertEqual(dropin.read_text(), "[Timer]\nOnCalendar=hourly\n")
+        self.assertEqual(stat.S_IMODE(dropin.stat().st_mode), 0o644)
+        self.assertEqual(list(dropin.parent.iterdir()), [dropin])
+
+    def test_replaces_symlink_without_touching_target(self):
+        target = self.root / "target"
+        target.write_text("keep")
+        os.chmod(target, 0o666)
+        folder = self.root / "snapper-timeline.timer.d"
+        folder.mkdir()
+        dropin = folder / "zz-redfox.conf"
+        dropin.symlink_to(target)
+        with unittest.mock.patch.object(rs, "DROPIN", dropin):
+            rs.write_dropin("[Timer]\nOnCalendar=hourly\n")
+        self.assertFalse(dropin.is_symlink())
+        self.assertEqual(dropin.read_text(), "[Timer]\nOnCalendar=hourly\n")
+        self.assertEqual(stat.S_IMODE(dropin.stat().st_mode), 0o644)
+        self.assertEqual(target.read_text(), "keep")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666)
+        self.assertEqual(list(folder.iterdir()), [dropin])
+
+    def test_refuses_symlink_folder(self):
+        real_dir = self.root / "real"
+        real_dir.mkdir()
+        for link_target in (real_dir, self.root / "nowhere"):
+            link_dir = self.root / f"link-{link_target.name}"
+            link_dir.symlink_to(link_target)
+            dropin = link_dir / "zz-redfox.conf"
+            with unittest.mock.patch.object(rs, "DROPIN", dropin):
+                with self.assertRaises(rs.Problem):
+                    rs.write_dropin("[Timer]\n")
+            self.assertTrue(link_dir.is_symlink())
+        self.assertEqual(list(real_dir.iterdir()), [])
+
+    def test_failed_write_keeps_old_file_and_leaves_no_temp(self):
+        folder = self.root / "snapper-timeline.timer.d"
+        folder.mkdir()
+        dropin = folder / "zz-redfox.conf"
+        dropin.write_text("original\n")
+        for attr in ("fsync", "replace"):
+            with unittest.mock.patch.object(rs, "DROPIN", dropin), \
+                    unittest.mock.patch.object(rs.os, attr,
+                                               side_effect=OSError(errno.ENOSPC, "no space")):
+                with self.assertRaises(OSError):
+                    rs.write_dropin("partial\n")
+            self.assertEqual(dropin.read_text(), "original\n", attr)
+            self.assertEqual(list(folder.iterdir()), [dropin], attr)
 
 
 class TestStatus(HelperCase):
@@ -254,7 +322,11 @@ class TestStatus(HelperCase):
     def test_other_states(self):
         self.assertEqual(self.status(FakeComputer(fstype="xfs"))["state"], "unavailable")
         self.assertEqual(self.status(FakeComputer())["state"], "new")
+        self.assertEqual(self.status(FakeComputer({"srv": "/srv"}))["state"], "new")
         self.assertEqual(self.status(FakeComputer({"root": "/"}))["state"], "elsewhere")
+        self.assertEqual(self.status(FakeComputer({"home": "/var/home"}))["state"], "elsewhere")
+        self.assertEqual(self.status(FakeComputer({"root": "/", "home": "/var/home"}))["state"],
+                         "elsewhere")
 
 
 class TestPermissions(unittest.TestCase):
@@ -313,6 +385,11 @@ class TestHub(unittest.TestCase):
         self.assertEqual([e for e, _name in backups.EVERY], list(rs.SCHEDULES))
         self.assertEqual(tuple(k for k, _title in backups.KEEP), rs.SETTABLE)
         self.assertEqual(backups.MOST, rs.MOST)
+
+    def test_elsewhere_text_fits_another_config_for_home(self):
+        text = backups.CANT["elsewhere"]
+        self.assertIn("Btrfs Assistant", text)
+        self.assertNotIn("another folder", text.lower())
 
 
 if __name__ == "__main__":

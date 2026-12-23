@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HOME = "/var/home"
@@ -72,6 +73,11 @@ def configs():
     return {c["config"]: c["subvolume"] for c in snapper_json("list-configs").get("configs", [])}
 
 
+def home_config(cfg):
+    """Another config already covering /var/home, or None."""
+    return next((name for name, folder in cfg.items() if folder == HOME and name != CONFIG), None)
+
+
 def can_snapshot():
     """/var/home is the top of a btrfs subvolume (its inode number is then always 256)."""
     try:
@@ -113,14 +119,17 @@ def how_often():
 
 
 def status():
-    """state: unavailable (not btrfs), new (never set up), elsewhere (snapper's root config is
-    for another folder, so it isn't ours to change) or ready."""
+    """state: unavailable (not btrfs), new (never set up), elsewhere (snapper is already set
+    up another way, so it isn't ours to change) or ready."""
     data = {"version": 1, "state": "ready", "on": False, "every": "night",
             "keep": dict(FIRST_TIME), "snapshots": []}
     if not can_snapshot():
         return {**data, "state": "unavailable"}
-    folder = configs().get(CONFIG)
+    cfg = configs()
+    folder = cfg.get(CONFIG)
     if folder is None:
+        if home_config(cfg) is not None:
+            return {**data, "state": "elsewhere"}
         return {**data, "state": "new"}
     if folder != HOME:
         return {**data, "state": "elsewhere"}
@@ -142,9 +151,34 @@ def set_config(**values):
 
 
 def write_dropin(text):
-    DROPIN.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    DROPIN.write_text(text)
-    DROPIN.chmod(0o644)
+    parent = DROPIN.parent
+    if parent.is_symlink():
+        raise Problem(f"Couldn't write {DROPIN}: {parent} is a symlink.")
+    parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    try:
+        dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise Problem(
+            f"Couldn't write {DROPIN}: {parent} isn't a real folder ({error.strerror})."
+        ) from error
+    try:
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=f".{DROPIN.name}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(text)
+                file.flush()
+                os.fchmod(file.fileno(), 0o644)
+                os.fsync(file.fileno())
+            os.replace(tmp, DROPIN)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def set_schedule(every):
@@ -168,7 +202,12 @@ def check_ours():
     if not can_snapshot():
         raise Problem("Snapshots need the home folders on their own btrfs subvolume, "
                       "and this computer's aren't.")
-    folder = configs().get(CONFIG)
+    cfg = configs()
+    other = home_config(cfg)
+    folder = cfg.get(CONFIG)
+    if folder != HOME and other is not None:
+        raise Problem(f'Home folder snapshots are already set up under "{other}". '
+                      "Btrfs Assistant can change them.")
     if folder not in (None, HOME):
         raise Problem(f"Snapshots are already set up for {folder}. Btrfs Assistant can change them.")
     return "new" if folder is None else "ready"
@@ -178,9 +217,11 @@ def turn_on(if_new):
     if if_new and not can_snapshot():
         print("Snapshots skipped: the home folders aren't on their own btrfs subvolume.")
         return
-    if if_new and CONFIG in configs():
-        print("Snapshots are already set up on this computer. Left as they are.")
-        return
+    if if_new:
+        cfg = configs()
+        if CONFIG in cfg or home_config(cfg) is not None:
+            print("Snapshots are already set up on this computer. Left as they are.")
+            return
     if check_ours() == "new":
         run("snapper", "-c", CONFIG, "create-config", HOME)
         set_config(TIMELINE_CREATE="yes", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
