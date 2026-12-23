@@ -133,14 +133,14 @@ def how_often():
     return "other"
 
 
-def taken():
+def taken(config=CONFIG):
     """The snapshots there are. Number 0 is the folder as it is now, not a snapshot."""
-    listed = snapper_json("--iso", "-c", CONFIG, "list", "--disable-used-space",
+    listed = snapper_json("--iso", "-c", config, "list", "--disable-used-space",
                           "--columns", "number,date,description")
-    if CONFIG not in listed:   # not the same as none
+    if config not in listed:   # not the same as none
         raise Problem("Couldn't read snapper's list of snapshots.")
     return [{"number": s["number"], "date": s["date"], "description": s["description"]}
-            for s in listed[CONFIG] if s["number"] != 0]
+            for s in listed[config] if s["number"] != 0]
 
 
 def mark_started():
@@ -175,19 +175,22 @@ def setup_state(cfg):
 
 
 def status():
-    """state: unavailable (not btrfs), or what setup_state says."""
+    """state: unavailable (not btrfs), or what setup_state says. When it's elsewhere, the rest
+    is still true of the home folders, if some config covers them."""
     data = {"version": 1, "state": "ready", "on": False, "every": "night",
             "keep": dict(FIRST_TIME), "snapshots": []}
     if not can_snapshot():
         return {**data, "state": "unavailable"}
-    state = setup_state(configs())
-    if state != "ready":
-        return {**data, "state": state}
-    config = snapper_json("-c", CONFIG, "get-config")
+    cfg = configs()
+    data["state"] = setup_state(cfg)
+    name = next((name for name, folder in cfg.items() if folder == HOME), None)
+    if data["state"] == "new" or name is None:
+        return data
+    config = snapper_json("-c", name, "get-config")
     data["on"] = config.get("TIMELINE_CREATE") == "yes" and timer_on(TIMELINE)
     data["every"] = how_often()
     data["keep"] = limits(config)
-    data["snapshots"] = taken()
+    data["snapshots"] = taken(name)
     return data
 
 
@@ -312,8 +315,13 @@ def turn_on(if_new):
 
 def turn_off():
     state = check_ours()
-    if configs():   # also one whose setup didn't finish: its timer may be on
+    if state == "ready":
         set_config(TIMELINE_CREATE="no")
+    elif configs():
+        # Its setup didn't finish, but its timer may be on. Finished as off, so that a
+        # profile doesn't take it for one to finish and turn it on.
+        set_config(TIMELINE_CREATE="no", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
+        mark_done()
     print("Home folder snapshots are off." if state == "new" else
           "Home folder snapshots are off. The ones you have are still there.")
 

@@ -137,14 +137,17 @@ class BackupsGroup(Adw.PreferencesGroup):
         self.switch.set_sensitive(state in ("new", "ready"))
         self.switch.set_subtitle(f"Couldn't read the snapshot settings: {error}" if error
                                  else CANT.get(state, SWITCH_SUBTITLE))
-        self.every_row.set_visible(on)
-        self.list_row.set_visible(state == "ready")
+        self.every_row.set_visible(on and state == "ready")
+        self.list_row.set_visible(state == "ready" or
+                                  state == "elsewhere" and bool(status["snapshots"]))
         self.assistant.set_visible(state in ("ready", "elsewhere"))
         for row in self.date_rows:
             self.list_row.remove(row)
         self.date_rows = []
         for row in self.keep_rows.values():
             row.set_visible(False)
+        if state in ("ready", "elsewhere"):
+            self._fill_list(status["snapshots"])
         if state != "ready":
             return
 
@@ -159,12 +162,13 @@ class BackupsGroup(Adw.PreferencesGroup):
             row.set_visible(on)
         self._show_hourly()
 
-        self.list_row.set_subtitle(count_text(status["snapshots"]))
-        some = bool(status["snapshots"])
+    def _fill_list(self, snapshots):
+        self.list_row.set_subtitle(count_text(snapshots))
+        some = bool(snapshots)
         if some != self.list_row.get_enable_expansion():
             self.list_row.set_enable_expansion(some)
             self.list_row.set_expanded(False)   # allowing it also opens it
-        for snapshot in sorted(status["snapshots"], key=lambda s: s["number"], reverse=True):
+        for snapshot in sorted(snapshots, key=lambda s: s["number"], reverse=True):
             row = Adw.ActionRow(title=when(snapshot["date"]), use_markup=False)
             # Snapper calls every scheduled one "timeline".
             if snapshot["description"] not in ("", "timeline"):

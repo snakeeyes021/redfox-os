@@ -86,7 +86,7 @@ class FakeComputer:
         if args == ["list-configs"]:
             return json.dumps({"configs": [{"config": c, "subvolume": s}
                                            for c, s in self.configs.items()]})
-        assert args[:2] == ["-c", "root"], args
+        assert args[0] == "-c" and (args[1] == "root" or args[2] in ("get-config", "list")), args
         if args[2] == "create-config":
             self.enabled.add(rs.TIMELINE)   # it turns the timer on itself
             self.configs["root"] = args[3]
@@ -99,7 +99,7 @@ class FakeComputer:
         elif args[2] == "get-config":
             return json.dumps(self.config)
         elif args[2] == "list":
-            return json.dumps({"root": self.snapshots})
+            return json.dumps({args[1]: self.snapshots})
         else:
             raise AssertionError(f"unexpected: {args}")
         return ""
@@ -293,6 +293,9 @@ class TestOffAndSet(HelperCase):
         pc = FakeComputer({"root": "/var/home"}, READY, enabled=[rs.TIMELINE])
         self.assertEqual(self.do(pc, "off")[0], 0)
         self.assertEqual(pc.config["TIMELINE_CREATE"], "no")
+        self.assertFalse(self.marked)
+        self.do(pc, "on", "--if-new")   # a profile, later
+        self.assertEqual(pc.config["TIMELINE_CREATE"], "no")
 
     def test_off_when_never_set_up(self):
         pc = FakeComputer()
@@ -423,6 +426,15 @@ class TestStatus(HelperCase):
                                 ("*-*-01 00:00:00", "other")):
             pc = FakeComputer({"root": "/var/home"}, READY, calendar=calendar)
             self.assertEqual(self.status(pc)["every"], every, calendar)
+
+    def test_set_up_another_way_still_says_whats_true(self):
+        one = [{"number": 1, "date": "2026-12-22 03:00:01", "description": "timeline"}]
+        for configs in ({"root": "/var/home", "srv": "/srv"}, {"home": "/var/home"}):
+            data = self.status(FakeComputer(configs, READY, enabled=[rs.TIMELINE], snapshots=one))
+            self.assertEqual((data["state"], data["on"], len(data["snapshots"])),
+                             ("elsewhere", True, 1))
+        data = self.status(FakeComputer({"srv": "/srv"}, READY, enabled=[rs.TIMELINE], snapshots=one))
+        self.assertEqual((data["on"], data["snapshots"]), (False, []))
 
     def test_other_states(self):
         self.assertEqual(self.status(FakeComputer(fstype="xfs"))["state"], "unavailable")
