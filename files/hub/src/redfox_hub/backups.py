@@ -25,7 +25,7 @@ EVERY = [("hour", "Every Hour"), ("night", "Every Night"), ("week", "Every Week"
 OTHER = "Other"   # a schedule set outside Hub that isn't one of these
 KEEP = [("hourly", "Hourly Ones to Keep"), ("daily", "Daily Ones to Keep"),
         ("weekly", "Weekly Ones to Keep"), ("monthly", "Monthly Ones to Keep")]
-MOST = 100
+MOST = 999
 
 
 def changes(status, every, keep):
@@ -160,7 +160,7 @@ class BackupsGroup(Adw.PreferencesGroup):
         self._show_hourly()
 
         self.list_row.set_subtitle(count_text(status["snapshots"]))
-        self.list_row.set_enable_expansion(True)
+        self.list_row.set_enable_expansion(bool(status["snapshots"]))
         for snapshot in sorted(status["snapshots"], key=lambda s: s["number"], reverse=True):
             row = Adw.ActionRow(title=when(snapshot["date"]), use_markup=False)
             # Snapper calls every scheduled one "timeline".

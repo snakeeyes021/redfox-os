@@ -40,7 +40,12 @@ SCHEDULES = {"hour": "hourly", "night": "*-*-* 03:00:00", "week": "Mon *-*-* 03:
 KEEP = ("hourly", "daily", "weekly", "monthly", "quarterly", "yearly")
 SETTABLE = KEEP[:4]
 FIRST_TIME = {"hourly": 0, "daily": 7, "weekly": 4, "monthly": 0, "quarterly": 0, "yearly": 0}
-MOST = 100
+MOST = 999
+# Where snapper keeps them. It won't set up a folder that already has this.
+KEPT_IN = f"{HOME}/.snapshots"
+# There while a first setup is under way, so one that was interrupted can be told from
+# one somebody made.
+UNFINISHED = Path("/var/lib/redfox/snapshots-setup-unfinished")
 ENV = {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C.UTF-8", "HOME": "/root"}
 
 
@@ -98,8 +103,11 @@ def limits(config):
 
 
 def timer_on(unit):
-    done = subprocess.run(["systemctl", "is-enabled", "--quiet", unit], env=ENV, check=False,
-                          stdin=subprocess.DEVNULL, capture_output=True)
+    try:
+        done = subprocess.run(["systemctl", "is-enabled", "--quiet", unit], env=ENV, check=False,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        raise Problem(f"Couldn't read {unit}: {error}") from error
     return done.returncode == 0
 
 
@@ -118,6 +126,33 @@ def how_often():
     return "other"
 
 
+def taken():
+    """The snapshots there are. Number 0 is the folder as it is now, not a snapshot."""
+    listed = snapper_json("--iso", "-c", CONFIG, "list", "--disable-used-space",
+                          "--columns", "number,date,description")
+    return [{"number": s["number"], "date": s["date"], "description": s["description"]}
+            for s in listed.get(CONFIG, []) if s["number"] != 0]
+
+
+def mark_started():
+    UNFINISHED.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd = os.open(UNFINISHED, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
+        os.fsync(fd)   # before snapper changes anything, even if the power goes
+    finally:
+        os.close(fd)
+
+
+def mark_done():
+    UNFINISHED.unlink(missing_ok=True)
+
+
+def interrupted():
+    """A first setup made the config but didn't get to the end. Once there are snapshots it's
+    in use, so it counts as somebody's setup whatever happened."""
+    return UNFINISHED.exists() and not taken()
+
+
 def status():
     """state: unavailable (not btrfs), new (never set up), elsewhere (snapper is already set
     up another way, so it isn't ours to change) or ready."""
@@ -133,16 +168,13 @@ def status():
         return {**data, "state": "new"}
     if folder != HOME:
         return {**data, "state": "elsewhere"}
+    if interrupted():
+        return {**data, "state": "new"}
     config = snapper_json("-c", CONFIG, "get-config")
-    listed = snapper_json("--iso", "-c", CONFIG, "list", "--disable-used-space",
-                          "--columns", "number,date,description")
     data["on"] = config.get("TIMELINE_CREATE") == "yes" and timer_on(TIMELINE)
     data["every"] = how_often()
     data["keep"] = limits(config)
-    # Number 0 is the folder as it is now, not a snapshot.
-    data["snapshots"] = [{"number": s["number"], "date": s["date"],
-                          "description": s["description"]}
-                         for s in listed.get(CONFIG, []) if s["number"] != 0]
+    data["snapshots"] = taken()
     return data
 
 
@@ -189,8 +221,7 @@ def set_schedule(every):
                  f"OnCalendar={SCHEDULES[every]}\n"
                  "Persistent=true\n")
     run("systemctl", "daemon-reload")
-    if timer_on(TIMELINE):
-        run("systemctl", "restart", TIMELINE)
+    run("systemctl", "try-restart", TIMELINE)   # only if it's running
 
 
 def limit_settings(keep):
@@ -210,7 +241,28 @@ def check_ours():
                       "Btrfs Assistant can change them.")
     if folder not in (None, HOME):
         raise Problem(f"Snapshots are already set up for {folder}. Btrfs Assistant can change them.")
-    return "new" if folder is None else "ready"
+    return "new" if folder is None or interrupted() else "ready"
+
+
+def set_up():
+    """A first setup, or the rest of one that was interrupted."""
+    made = CONFIG in configs()
+    if not made:
+        if os.path.lexists(KEPT_IN):
+            raise Problem(f"Couldn't set snapshots up: {KEPT_IN} is left over from an earlier setup.")
+        mark_started()
+    # The schedule and the cleanup come first: create-config turns the timer on itself, so
+    # stopping right after it still leaves nightly snapshots that get cleaned up.
+    set_schedule("night")
+    run("systemctl", "enable", "--now", CLEANUP)
+    if not made:
+        try:
+            run("snapper", "-c", CONFIG, "create-config", HOME)
+        except Problem:
+            if CONFIG not in configs():
+                mark_done()   # there's nothing half made
+            raise
+    set_config(TIMELINE_CREATE="yes", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
 
 
 def turn_on(if_new):
@@ -219,14 +271,12 @@ def turn_on(if_new):
         return
     if if_new:
         cfg = configs()
-        if CONFIG in cfg or home_config(cfg) is not None:
+        ours = cfg.get(CONFIG) == HOME and interrupted()
+        if not ours and (CONFIG in cfg or home_config(cfg) is not None):
             print("Snapshots are already set up on this computer. Left as they are.")
             return
     if check_ours() == "new":
-        run("snapper", "-c", CONFIG, "create-config", HOME)
-        set_config(TIMELINE_CREATE="yes", TIMELINE_CLEANUP="yes", **limit_settings(FIRST_TIME))
-        set_schedule("night")
-        run("systemctl", "enable", "--now", CLEANUP)
+        set_up()
     else:
         # A setup that keeps none (as Bazzite's own command leaves it) would lose each
         # snapshot at the next cleanup. Whether there's a cleanup at all stays as it was:
@@ -237,6 +287,7 @@ def turn_on(if_new):
         if numbers:
             set_schedule("night")
     run("systemctl", "enable", "--now", TIMELINE)
+    mark_done()
     print("Home folder snapshots are on.")
 
 

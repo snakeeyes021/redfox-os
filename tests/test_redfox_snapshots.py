@@ -47,18 +47,22 @@ class FakeComputer:
     """Answers snapper, systemctl and findmnt, and remembers what was asked."""
 
     def __init__(self, configs=None, config=None, fstype="btrfs", enabled=(),
-                 calendar="*-*-* *:00:00", snapshots=()):
+                 calendar="*-*-* *:00:00", snapshots=(), fails=None):
         self.configs = dict(configs or {})
         self.config = dict(config or {})
         self.fstype = fstype
         self.enabled = set(enabled)
         self.calendar = calendar
         self.snapshots = list(snapshots)
+        self.fails = fails   # the first command with this word in it fails, once
         self.calls = []
 
     def __call__(self, argv, **_kwargs):
         argv = list(argv)
         self.calls.append(argv)
+        if self.fails in argv:
+            self.fails = None
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="It broke.\n")
         out, code = "", 0
         if argv[0] == "findmnt":
             out = self.fstype + "\n"
@@ -78,6 +82,7 @@ class FakeComputer:
                                            for c, s in self.configs.items()]})
         assert args[:2] == ["-c", "root"], args
         if args[2] == "create-config":
+            self.enabled.add(rs.TIMELINE)   # it turns the timer on itself
             self.configs["root"] = args[3]
             # What snapper's own template sets.
             self.config = {"TIMELINE_CREATE": "yes", "TIMELINE_LIMIT_HOURLY": "10",
@@ -101,7 +106,18 @@ READY = {"TIMELINE_CREATE": "yes", "TIMELINE_CLEANUP": "yes", "TIMELINE_LIMIT_HO
 class HelperCase(unittest.TestCase):
     def setUp(self):
         self.dropins = []   # what the timer's drop-in was set to
+        self.marked = False   # a first setup is under way
+        self.leftover = False   # /var/home/.snapshots is there without a config
+
+        def mark(value):
+            self.marked = value
+
         for patch in (unittest.mock.patch.object(rs, "write_dropin", self.dropins.append),
+                      unittest.mock.patch.object(rs, "mark_started", lambda: mark(True)),
+                      unittest.mock.patch.object(rs, "mark_done", lambda: mark(False)),
+                      unittest.mock.patch.object(rs, "UNFINISHED",
+                                                 unittest.mock.Mock(exists=lambda: self.marked)),
+                      unittest.mock.patch.object(rs.os.path, "lexists", lambda _p: self.leftover),
                       unittest.mock.patch.object(rs.os, "geteuid", lambda: 0),
                       unittest.mock.patch.object(rs.os, "umask", lambda _m: 0),
                       unittest.mock.patch.object(rs.os, "stat", self.fake_stat)):
@@ -163,6 +179,45 @@ class TestOn(HelperCase):
         self.assertEqual(pc.enabled, {rs.TIMELINE})   # no cleanup that wasn't there
         self.assertEqual(self.dropins, [])
 
+    def test_an_interrupted_first_setup_is_finished(self):
+        for step in ("set-config", "daemon-reload", rs.CLEANUP, rs.TIMELINE):
+            for again in (["on", "--if-new"], ["on"]):
+                pc = FakeComputer(fails=step)
+                self.assertEqual(self.do(pc, "on", "--if-new")[0], 1, step)
+                self.assertTrue(self.marked)
+                self.assertEqual(json.loads(self.do(pc, "status")[1])["state"], "new")
+                self.assertEqual(self.do(pc, *again)[0], 0, step)
+                self.assertEqual(rs.limits(pc.config)["daily"], 7)
+                self.assertEqual(rs.limits(pc.config)["monthly"], 0)
+                self.assertEqual(pc.enabled, {rs.TIMELINE, rs.CLEANUP})
+                self.assertFalse(self.marked)
+
+    def test_stopping_after_the_config_leaves_nightly_ones_and_a_cleanup(self):
+        pc = FakeComputer(fails="set-config")
+        self.do(pc, "on")
+        self.assertEqual(pc.enabled, {rs.TIMELINE, rs.CLEANUP})
+        self.assertIn(rs.SCHEDULES["night"], self.dropins[-1])
+
+    def test_a_setup_with_snapshots_isnt_taken_for_an_interrupted_one(self):
+        self.marked = True
+        pc = FakeComputer({"root": "/var/home"}, READY, snapshots=[
+            {"number": 1, "date": "2026-12-22 03:00:01", "description": "timeline"}])
+        self.assertEqual(self.do(pc, "on", "--if-new")[0], 0)
+        self.assertEqual(self.changed(pc), [])
+        self.assertEqual(json.loads(self.do(pc, "status")[1])["state"], "ready")
+
+    def test_when_nothing_was_made_nothing_is_marked(self):
+        pc = FakeComputer(fails="create-config")
+        self.assertEqual(self.do(pc, "on")[0], 1)
+        self.assertEqual((pc.configs, self.marked), ({}, False))
+
+    def test_a_leftover_snapshots_folder(self):
+        self.leftover = True
+        pc = FakeComputer()
+        code, _out, err = self.do(pc, "on")
+        self.assertEqual((code, self.changed(pc), self.marked), (1, [], False))
+        self.assertIn("/var/home/.snapshots is left over", err)
+
     def test_a_setup_that_keeps_none_gets_numbers(self):
         none = {k: "0" if "LIMIT" in k else v for k, v in READY.items()}
         pc = FakeComputer({"root": "/var/home"}, none)
@@ -200,7 +255,7 @@ class TestOffAndSet(HelperCase):
         self.assertEqual(rs.limits(pc.config)["weekly"], 8)
         self.assertEqual(rs.limits(pc.config)["daily"], 7)
         self.assertIn("OnCalendar=Mon *-*-* 03:00:00", self.dropins[-1])
-        self.assertIn(["systemctl", "restart", rs.TIMELINE], pc.calls)
+        self.assertIn(["systemctl", "try-restart", rs.TIMELINE], pc.calls)
 
     def test_hourly_keeps_hourly_ones(self):
         pc = FakeComputer({"root": "/var/home"}, READY)
@@ -213,7 +268,7 @@ class TestOffAndSet(HelperCase):
         self.assertEqual(self.changed(pc), [])
 
     def test_bad_values_are_refused(self):
-        for args in (["set", "--daily", "-1"], ["set", "--daily", "101"], ["set", "--daily", "7 A=b"],
+        for args in (["set", "--daily", "-1"], ["set", "--daily", "1000"], ["set", "--daily", "7 A=b"],
                      ["set", "--every", "minute"], ["delete"], []):
             pc = FakeComputer({"root": "/var/home"}, READY)
             with self.assertRaises(SystemExit):
@@ -224,8 +279,9 @@ class TestOffAndSet(HelperCase):
         code = "\n".join(line for line in HELPER.read_text().split('"""', 2)[2].splitlines()
                          if not line.strip().startswith("#"))
         self.assertNotRegex(code, r"delete|cleanup\"|rmtree|\brm\b|os\.remove")
-        # Only a failed temp drop-in file may ever be unlinked.
-        self.assertEqual(re.findall(r"\bunlink\b.*", code), ["unlink(tmp)"])
+        # Only its own setup marker and a failed temp drop-in file may ever be unlinked.
+        self.assertEqual(re.findall(r"\w+\.unlink\b.*", code),
+                         ["UNFINISHED.unlink(missing_ok=True)", "os.unlink(tmp)"])
 
 
 class TestWriteDropin(unittest.TestCase):
