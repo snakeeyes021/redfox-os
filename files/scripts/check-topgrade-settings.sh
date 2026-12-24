@@ -8,7 +8,7 @@ set -euo pipefail
 settings="${1:-/usr/share/ublue-os/topgrade.toml}"
 # topgrade ignores --config too when the account has no settings folder
 config_home="$(mktemp -d)"
-output="$(XDG_CONFIG_HOME="$config_home" TOPGRADE_SKIP_BRKC_NOTIFY=true topgrade --dry-run \
+output="$(LC_ALL=C.UTF-8 XDG_CONFIG_HOME="$config_home" TOPGRADE_SKIP_BRKC_NOTIFY=true topgrade --dry-run \
     --allow-root --config "$settings" --only custom_commands </dev/null 2>&1)" || true
 rm -r -- "$config_home"
 

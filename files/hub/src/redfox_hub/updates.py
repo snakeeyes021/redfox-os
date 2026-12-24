@@ -145,7 +145,7 @@ def automatic_note(status):
 def unfinished_note(status):
     """A sentence for when the most recent update didn't finish, or ""."""
     last, ok, how = last_update(status)
-    return "" if ok else f" The last update, started {how} {when(last, capital=False)}, didn't finish."
+    return "" if ok else f" The last update ran {how} {when(last, capital=False)} and didn't finish."
 
 
 class UpdatesSection(Section):
@@ -370,7 +370,7 @@ class UpdatesSection(Section):
         elif status.get("restart_for") == "rollback":
             self.show_state("system-reboot-symbolic", "Restart to Go Back",
                             "The computer starts the previous system next time. "
-                            "Your files and apps stay as they are.")
+                            "Your files and apps stay as they are." + unfinished_note(status))
         elif status["restart_pending"]:
             staged = status.get("staged") or {}
             version = staged.get("version")
@@ -390,7 +390,7 @@ class UpdatesSection(Section):
             last, ok, how = last_update(status)
             if not ok:
                 self.show_state("dialog-warning-symbolic", "The Last Update Didn't Finish",
-                                f"Started {how} {when(last, capital=False)}. It will try "
+                                f"It ran {how} {when(last, capital=False)}. It will try "
                                 "again by itself, or you can update now.", "warning")
             else:
                 self.show_state("object-select-symbolic", "Updates Are Automatic",

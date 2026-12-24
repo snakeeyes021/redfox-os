@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +37,7 @@ TOPGRADE_CONFIG = "/usr/share/ublue-os/topgrade.toml"
 IMAGE_INFO = Path("/usr/share/ublue-os/image-info.json")
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "redfox"
 LAST_MANUAL = STATE_DIR / "last-update-now.json"
+RECORD_EVERY = 5  # seconds
 
 
 def _test_path(variable, default):
@@ -270,9 +272,28 @@ def print_status(s):
         print(f"Previous system:   {r.get('image')}:{r.get('tag')} ({r.get('version')})")
 
 
+def record_manual(started, ok):
+    """Note how Update Now went, in one step, so a stop halfway can't leave half a file."""
+    new = LAST_MANUAL.with_suffix(".new")
+    new.write_text(json.dumps({"started": started, "finished": int(time.time()), "ok": ok}))
+    new.replace(LAST_MANUAL)
+
+
 def update_now():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     started = int(time.time())
+    # It counts as not finished until it has, so one that's cut off (by a shutdown, say) is
+    # told apart. The time moves along while it runs: a system set up by this same run is then
+    # older than the failure, and doesn't look like a later update that worked.
+    record_manual(started, False)
+    done = threading.Event()
+
+    def keep_time():
+        while not done.wait(RECORD_EVERY):
+            record_manual(started, False)
+
+    keeper = threading.Thread(target=keep_time, daemon=True)
+    keeper.start()
     try:
         # After a new major version, topgrade shows its release notes and asks whether to go
         # on. Hub has no terminal to answer in, so topgrade would stop there.
@@ -281,8 +302,10 @@ def update_now():
     except OSError as error:
         print(f"Couldn't run topgrade: {error.strerror}", file=sys.stderr)
         rc = 127
-    LAST_MANUAL.write_text(json.dumps(
-        {"started": started, "finished": int(time.time()), "ok": rc == 0}))
+    finally:
+        done.set()
+        keeper.join()
+    record_manual(started, rc == 0)
     s = status()
     print()
     if rc != 0:

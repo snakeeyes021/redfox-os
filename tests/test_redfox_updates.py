@@ -8,8 +8,11 @@ import importlib.util
 import io
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -248,6 +251,36 @@ class UpdateNow(unittest.TestCase):
                 out = self.run_now(1, waiting)
                 self.assertIn("finished with problems", out)
                 self.assertNotIn("new system", out)
+
+    def test_one_that_is_cut_off_counts_as_not_finished(self):
+        # A stand-in topgrade that never ends, stopped the way a shutdown or Ctrl+C does it
+        # (the whole group), or without any warning.
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
+            with self.subTest(sig=sig), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                (tmp / "topgrade").write_text("#!/usr/bin/bash\nexec sleep 60\n")
+                (tmp / "topgrade").chmod(0o755)
+                record = tmp / "redfox/last-update-now.json"
+                record.parent.mkdir()
+                record.write_text('{"started": 1, "finished": 2, "ok": true}')
+                run = subprocess.Popen(
+                    [sys.executable, "-c",
+                     "import sys\ncli = {'__name__': 'cli'}\nexec(open(sys.argv[1]).read(), cli)\n"
+                     "cli['RECORD_EVERY'] = 0.2\ncli['update_now']()", str(CLI)],
+                    env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", XDG_STATE_HOME=str(tmp)),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                until = time.monotonic() + 20
+                while time.monotonic() < until:
+                    now = json.loads(record.read_text())
+                    if now["started"] > 1 and now["finished"] > now["started"]:
+                        break
+                    time.sleep(0.1)
+                os.killpg(run.pid, sig)
+                self.assertNotEqual(run.wait(timeout=10), 0)
+                left = json.loads(record.read_text())
+                self.assertFalse(left["ok"])
+                # The time moved along while it ran
+                self.assertGreater(left["finished"], left["started"])
 
     def test_success(self):
         self.assertIn("Update finished. Restart to start the new system.", self.run_now(0, "update"))
