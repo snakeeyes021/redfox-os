@@ -274,7 +274,10 @@ def update_now():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     started = int(time.time())
     try:
-        rc = subprocess.call(["topgrade", "--config", TOPGRADE_CONFIG])
+        # After a new major version, topgrade shows its release notes and asks whether to go
+        # on. Hub has no terminal to answer in, so topgrade would stop there.
+        rc = subprocess.call(["topgrade", "--config", TOPGRADE_CONFIG],
+                             env={**os.environ, "TOPGRADE_SKIP_BRKC_NOTIFY": "true"})
     except OSError as error:
         print(f"Couldn't run topgrade: {error.strerror}", file=sys.stderr)
         rc = 127
@@ -282,12 +285,14 @@ def update_now():
         {"started": started, "finished": int(time.time()), "ok": rc == 0}))
     s = status()
     print()
-    if s["restart_pending"]:
-        print("Update finished. Restart to start the new system.")
-    elif rc == 0:
-        print("Everything is up to date.")
-    else:
+    if rc != 0:
         print(f"The update finished with problems (topgrade exit status {rc}).")
+        if s["restart_for"] == "update":  # from this run or an earlier one
+            print("A new system is ready: restart to start it.")
+    elif s["restart_pending"]:
+        print("Update finished. Restart to start the new system.")
+    else:
+        print("Everything is up to date.")
     return rc
 
 

@@ -1,10 +1,13 @@
 """The hour automatic updates run: /usr/libexec/redfox-updates-auto writes and deletes the
 uupd.timer drop-in, and redfox-updates validates the hour and reports it."""
 
+import contextlib
 import importlib.machinery
 import json
 import importlib.util
+import io
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / "files/system/usr/libexec/redfox-updates-auto"
 CLI = ROOT / "files/system/usr/bin/redfox-updates"
+SETTINGS = ROOT / "files/system/usr/share/ublue-os/topgrade.toml"
 
 
 def load_cli(dropin_dir):
@@ -212,6 +216,63 @@ class LastRun(unittest.TestCase):
         self.assertIn("JOB_TYPE=start", argv)
         self.assertIn("JOB_TYPE=stop", argv)
         self.assertNotIn("-u", argv)
+
+
+class UpdateNow(unittest.TestCase):
+    """What `redfox-updates now` says at the end, with a stand-in topgrade."""
+
+    def run_now(self, rc, restart_for):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cli = load_cli(tmp.name)
+        cli.STATE_DIR = Path(tmp.name)
+        cli.LAST_MANUAL = cli.STATE_DIR / "last-update-now.json"
+        cli.status = lambda: {"restart_pending": bool(restart_for), "restart_for": restart_for}
+        out = io.StringIO()
+        with unittest.mock.patch.object(cli.subprocess, "call", return_value=rc) as call, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cli.update_now(), rc)
+        self.assertEqual(json.loads(cli.LAST_MANUAL.read_text())["ok"], rc == 0)
+        self.assertEqual(call.call_args.kwargs["env"]["TOPGRADE_SKIP_BRKC_NOTIFY"], "true")
+        return out.getvalue()
+
+    def test_a_failure_is_said_even_when_an_earlier_update_waits(self):
+        out = self.run_now(1, "update")
+        self.assertIn("finished with problems (topgrade exit status 1)", out)
+        self.assertIn("A new system is ready: restart to start it.", out)
+        self.assertNotIn("Update finished.", out)
+
+    def test_a_failure_with_nothing_waiting(self):
+        for waiting in (None, "rollback"):
+            with self.subTest(waiting=waiting):
+                out = self.run_now(1, waiting)
+                self.assertIn("finished with problems", out)
+                self.assertNotIn("new system", out)
+
+    def test_success(self):
+        self.assertIn("Update finished. Restart to start the new system.", self.run_now(0, "update"))
+        self.assertIn("Everything is up to date.", self.run_now(0, None))
+
+
+@unittest.skipIf(shutil.which("topgrade") is None, "topgrade isn't here")
+class TopgradeSettings(unittest.TestCase):
+    """The image build's check of topgrade.toml, with the real topgrade (a dry run)."""
+
+    def check(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "topgrade.toml"
+            path.write_text(text)
+            return subprocess.run(["bash", str(ROOT / "files/scripts/check-topgrade-settings.sh"), str(path)],
+                                  capture_output=True, text=True)
+
+    def test_the_settings_are_accepted(self):
+        res = self.check(SETTINGS.read_text())
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_an_unknown_setting_fails(self):
+        res = self.check(SETTINGS.read_text().replace("[misc]\n", "[misc]\nno_such_setting = true\n"))
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("no_such_setting", res.stdout)
 
 
 class HourLabels(unittest.TestCase):

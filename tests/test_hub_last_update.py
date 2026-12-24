@@ -55,6 +55,15 @@ class LastUpdate(unittest.TestCase):
         s = status(booted=FAILED_AT - 86400, staged=FAILED_AT + 600)
         self.assertTrue(updates.last_update(s)[1])
 
+    def test_a_failure_after_the_waiting_system_is_said(self):
+        s = status(auto_result="success", now=FAILED_AT + 900, now_ok=False,
+                   booted=FAILED_AT - 86400, staged=FAILED_AT + 60)
+        self.assertRegex(updates.unfinished_note(s),
+                         r"^ The last update, started with Update Now .+, didn't finish\.$")
+
+    def test_nothing_is_said_when_the_waiting_system_is_newer(self):
+        self.assertEqual(updates.unfinished_note(status(staged=FAILED_AT + 60)), "")
+
     def test_update_now_since_clears_it(self):
         s = status(now=FAILED_AT + 60, now_ok=True, booted=FAILED_AT - 86400)
         self.assertEqual(updates.last_update(s), (FAILED_AT + 60, True, "with Update Now"))

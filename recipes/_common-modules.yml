@@ -132,4 +132,5 @@ modules:
       - stamp-redfox-dim.sh
       - no-bazzite-portal-autostart.sh
       - no-steam-autostart.sh
+      - check-topgrade-settings.sh
       - branding.sh # last: RedFoxOS names, image-info, and the boot splash (rebuilds the initramfs)

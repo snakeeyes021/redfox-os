@@ -142,6 +142,12 @@ def automatic_note(status):
     return " (it didn't finish; it will try again)"
 
 
+def unfinished_note(status):
+    """A sentence for when the most recent update didn't finish, or ""."""
+    last, ok, how = last_update(status)
+    return "" if ok else f" The last update, started {how} {when(last, capital=False)}, didn't finish."
+
+
 class UpdatesSection(Section):
     def __init__(self, window):
         self.status = None
@@ -371,10 +377,11 @@ class UpdatesSection(Section):
             self.show_state("system-reboot-symbolic", "Restart to Finish Updating",
                             (f"RedFoxOS {version} is ready. " if version else
                              "A new system is ready. ") +
-                            "Your files and apps stay as they are.")
+                            "Your files and apps stay as they are." + unfinished_note(status))
         elif not auto["enabled"]:
             self.show_state("dialog-warning-symbolic", "Automatic Updates Are Off",
-                            "Update now and then to get fixes and security updates.",
+                            "Update now and then to get fixes and security updates." +
+                            unfinished_note(status),
                             "warning")
         else:
             # The most recent update of any kind, and whether it worked. The header says

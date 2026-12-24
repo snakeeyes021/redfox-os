@@ -9,7 +9,8 @@ update:
     set -uo pipefail
 
     TOPGRADE_STATUS=0
-    /usr/bin/topgrade --config /usr/share/ublue-os/topgrade.toml || TOPGRADE_STATUS=$?
+    # Don't stop to ask about topgrade's own release notes after a new major version
+    TOPGRADE_SKIP_BRKC_NOTIFY=true /usr/bin/topgrade --config /usr/share/ublue-os/topgrade.toml || TOPGRADE_STATUS=$?
 
     # Check if we have an interactive terminal (controlling tty or terminal stdout)
     INTERACTIVE=false
@@ -44,7 +45,11 @@ update:
         fi
 
         if [ "$HAS_STAGED" = true ]; then
-            echo " 🎉 System update complete! A new OS deployment is staged."
+            if [ "$TOPGRADE_STATUS" -eq 0 ]; then
+                echo " 🎉 System update complete! A new OS deployment is staged."
+            else
+                echo " A new OS deployment is staged, from this update or an earlier one."
+            fi
             echo "    Updates will take full effect after a reboot."
             echo "=================================================="
             echo ""
@@ -81,8 +86,10 @@ update:
                 esac
             done
         else
-            echo " 🎉 System & application updates complete!"
-            echo "=================================================="
+            if [ "$TOPGRADE_STATUS" -eq 0 ]; then
+                echo " 🎉 System & application updates complete!"
+                echo "=================================================="
+            fi
             echo ""
             read -r -p "Press [Enter] to close this window..." _ < "$TTY_IN" || true
         fi
