@@ -1,4 +1,4 @@
-"""Storage's Backups group: scheduled snapshots of the home folders.
+"""Storage's Snapshots group: scheduled snapshots of the home folders.
 
 The settings are snapper's own, so Btrfs Assistant shows and changes the same
 ones. /usr/libexec/redfox-snapshots-status reads them (as root, but without
@@ -6,16 +6,14 @@ asking for a password) and /usr/libexec/redfox-snapshots changes them (asking
 for one). The group reads them again whenever Hub's window is back in front,
 so a change made in Btrfs Assistant shows up."""
 
-import time
-
 from gi.repository import Adw, Gtk
 
 from . import host, updates
 
 STATUS = ["pkexec", "/usr/libexec/redfox-snapshots-status"]
 CHANGE = ["pkexec", "/usr/libexec/redfox-snapshots"]
-SWITCH_SUBTITLE = ("Earlier versions of everyone's files, for getting back ones that were changed "
-                   "or deleted. They're on the same drive and take up more space over time.")
+SWITCH_SUBTITLE = ("Keep prior versions of files on the disk. Useful in the event of accidental "
+                   "deletions or unintended overwrites.")
 # Why the switch can't be used, by the status's state.
 CANT = {
     "unavailable": "Not possible on this computer: the home folders need their own btrfs subvolume",
@@ -45,25 +43,9 @@ def keeps_fewer(status, keep):
         keep[kind] < status["keep"][kind] for kind, _title in KEEP)
 
 
-def when(date):
-    """A snapshot's date as Hub writes dates; as snapper wrote it if it can't be read."""
-    try:
-        moment = time.mktime(time.strptime(date, "%Y-%m-%d %H:%M:%S"))
-    except ValueError:
-        return date
-    return time.strftime(f"%A, %-d %B %Y, {updates.clock()}", time.localtime(moment))
-
-
-def count_text(snapshots):
-    if not snapshots:
-        return "None so far"
-    newest = max(snapshots, key=lambda s: s["number"])
-    return f"{len(snapshots)}, the newest from {when(newest['date'])}"
-
-
-class BackupsGroup(Adw.PreferencesGroup):
+class SnapshotsGroup(Adw.PreferencesGroup):
     def __init__(self, window):
-        super().__init__(title="Backups", visible=False)
+        super().__init__(title="Snapshots", visible=False)
         self.window = window
         self.status = None
         self.busy = False
@@ -90,10 +72,6 @@ class BackupsGroup(Adw.PreferencesGroup):
         self.apply_row.add_css_class("suggested-action")
         self.apply_row.connect("activated", self._on_apply)
         self.add(self.apply_row)
-
-        self.list_row = Adw.ExpanderRow(title="Snapshots You Have")
-        self.add(self.list_row)
-        self.date_rows = []
 
         self.assistant = Adw.ActionRow(
             title="Btrfs Assistant", activatable=True,
@@ -138,16 +116,9 @@ class BackupsGroup(Adw.PreferencesGroup):
         self.switch.set_subtitle(f"Couldn't read the snapshot settings: {error}" if error
                                  else CANT.get(state, SWITCH_SUBTITLE))
         self.every_row.set_visible(on and state == "ready")
-        self.list_row.set_visible(state == "ready" or
-                                  state == "elsewhere" and bool(status["snapshots"]))
         self.assistant.set_visible(state in ("ready", "elsewhere"))
-        for row in self.date_rows:
-            self.list_row.remove(row)
-        self.date_rows = []
         for row in self.keep_rows.values():
             row.set_visible(False)
-        if state in ("ready", "elsewhere"):
-            self._fill_list(status["snapshots"])
         if state != "ready":
             return
 
@@ -161,20 +132,6 @@ class BackupsGroup(Adw.PreferencesGroup):
             row.set_value(status["keep"][kind])
             row.set_visible(on)
         self._show_hourly()
-
-    def _fill_list(self, snapshots):
-        self.list_row.set_subtitle(count_text(snapshots))
-        some = bool(snapshots)
-        if some != self.list_row.get_enable_expansion():
-            self.list_row.set_enable_expansion(some)
-            self.list_row.set_expanded(False)   # allowing it also opens it
-        for snapshot in sorted(snapshots, key=lambda s: s["number"], reverse=True):
-            row = Adw.ActionRow(title=when(snapshot["date"]), use_markup=False)
-            # Snapper calls every scheduled one "timeline".
-            if snapshot["description"] not in ("", "timeline"):
-                row.set_subtitle(snapshot["description"])
-            self.list_row.add_row(row)
-            self.date_rows.append(row)
 
     def _chosen(self):
         index = self.every_row.get_selected()

@@ -38,9 +38,9 @@ try:
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
     sys.path.insert(0, str(ROOT / "files/hub/src"))
-    from redfox_hub import backups
+    from redfox_hub import snapshots
 except (ImportError, ValueError):  # no GTK 4 / libadwaita here
-    backups = None
+    snapshots = None
 
 
 class FakeComputer:
@@ -477,36 +477,31 @@ class TestProfiles(unittest.TestCase):
         self.assertIn("sudo /usr/libexec/redfox-snapshots on --if-new", text)
 
 
-@unittest.skipIf(backups is None, "RedFox Hub's libraries aren't here")
+@unittest.skipIf(snapshots is None, "RedFox Hub's libraries aren't here")
 class TestHub(unittest.TestCase):
     STATUS = {"every": "night", "snapshots": [{"number": 1}],
               "keep": {"hourly": 0, "daily": 7, "weekly": 4, "monthly": 0}}
 
     def test_only_what_changed_is_sent(self):
         keep = self.STATUS["keep"]
-        self.assertEqual(backups.changes(self.STATUS, "night", keep), [])
-        self.assertEqual(backups.changes(self.STATUS, "hour", {**keep, "hourly": 24}),
+        self.assertEqual(snapshots.changes(self.STATUS, "night", keep), [])
+        self.assertEqual(snapshots.changes(self.STATUS, "hour", {**keep, "hourly": 24}),
                          ["--every", "hour", "--hourly", "24"])
-        self.assertEqual(backups.changes(self.STATUS, None, {**keep, "daily": 3}), ["--daily", "3"])
+        self.assertEqual(snapshots.changes(self.STATUS, None, {**keep, "daily": 3}), ["--daily", "3"])
 
     def test_asks_before_keeping_fewer(self):
         keep = self.STATUS["keep"]
-        self.assertTrue(backups.keeps_fewer(self.STATUS, {**keep, "daily": 3}))
-        self.assertFalse(backups.keeps_fewer(self.STATUS, {**keep, "daily": 9}))
-        self.assertFalse(backups.keeps_fewer({**self.STATUS, "snapshots": []}, {**keep, "daily": 3}))
-
-    def test_dates(self):
-        with unittest.mock.patch.object(backups.updates, "twelve_hour", lambda: False):
-            self.assertEqual(backups.when("2026-12-22 03:00:01"), "Tuesday, 22 December 2026, 03:00")
-        self.assertEqual(backups.when("whenever"), "whenever")
+        self.assertTrue(snapshots.keeps_fewer(self.STATUS, {**keep, "daily": 3}))
+        self.assertFalse(snapshots.keeps_fewer(self.STATUS, {**keep, "daily": 9}))
+        self.assertFalse(snapshots.keeps_fewer({**self.STATUS, "snapshots": []}, {**keep, "daily": 3}))
 
     def test_hubs_choices_are_the_helpers(self):
-        self.assertEqual([e for e, _name in backups.EVERY], list(rs.SCHEDULES))
-        self.assertEqual(tuple(k for k, _title in backups.KEEP), rs.SETTABLE)
-        self.assertEqual(backups.MOST, rs.MOST)
+        self.assertEqual([e for e, _name in snapshots.EVERY], list(rs.SCHEDULES))
+        self.assertEqual(tuple(k for k, _title in snapshots.KEEP), rs.SETTABLE)
+        self.assertEqual(snapshots.MOST, rs.MOST)
 
     def test_elsewhere_text_fits_another_config_for_home(self):
-        text = backups.CANT["elsewhere"]
+        text = snapshots.CANT["elsewhere"]
         self.assertIn("Btrfs Assistant", text)
         self.assertNotIn("another folder", text.lower())
 

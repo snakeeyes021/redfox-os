@@ -1,4 +1,4 @@
-"""Storage's Pika Backup rows: the backups set up in Pika Backup, when each last ran
+"""Storage's Backups group: the backups set up in Pika Backup, when each last ran
 and its schedule. Each opens Pika Backup, which is where they're changed.
 
 Hub only reads Pika Backup's own files, backup.json and history.json, and never
@@ -18,7 +18,8 @@ FOLDER = Path.home() / ".var/app" / APP / "config/pika-backup"
 FORMAT = 2   # the newest config_version this can read
 # Pika Backup's own D-Bus service (it starts Pika Backup when it isn't running).
 API_NAME, API_PATH, API = f"{APP}.Api", "/" + APP.replace(".", "/"), f"{APP}1"
-WHAT = "Copies your files to another drive or a server"
+WHAT = ("Copies your files to another drive or a server. Useful if something ever happens to "
+        "the disk itself.")
 CANT_READ = "Hub couldn't read your backups. Open Pika Backup to see them."
 DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
         "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
@@ -128,7 +129,7 @@ def backups(folder=None):
 
 class PikaGroup(Adw.PreferencesGroup):
     def __init__(self, window):
-        super().__init__(visible=False)
+        super().__init__(title="Backups", visible=False)
         self.window = window
         self.rows = []
         self.installed = False
@@ -149,11 +150,11 @@ class PikaGroup(Adw.PreferencesGroup):
 
     def _show(self, installed):
         self.installed = installed
-        found, text = [], f"{WHAT}. Get it in Software."
+        found, text = [], f"{WHAT} Get it in Software."
         if installed:
             try:
                 found = backups()
-                text = "Add a backup, or get files back" if found else f"{WHAT}. None set up."
+                text = "Add a backup, or get files back" if found else f"{WHAT} None set up."
             except Unknown:
                 text = CANT_READ
         # Hub coming back to the front reads this again. New rows then would take the place
